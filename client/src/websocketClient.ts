@@ -9,6 +9,7 @@ export type WebSocketCallbacks = {
   onUtterance: (data: any) => void;
   onTranscription: (data: any) => void;
   onLLMResponse: (data: any) => void;
+  onLLMStatus: (data: any) => void;
   onAudioResponse: (audioBlob: Blob) => void;
   onMessage: (message: any) => void;
   onError: (error: Error) => void;
@@ -39,7 +40,7 @@ export class WebSocketClient {
       this.ws = new WebSocket(url);
 
       this.ws.onopen = () => {
-        console.log('WebSocket connected');
+        console.log('[WS] Connected', { url });
         this.reconnectAttempts = 0;
         this.callbacks.onConnected();
       };
@@ -71,12 +72,14 @@ export class WebSocketClient {
     try {
       // Check if it's binary data (audio response)
       if (event.data instanceof Blob) {
+        console.log('[WS] Received audio response', { bytes: event.data.size });
         this.callbacks.onAudioResponse(event.data);
         return;
       }
 
       // Parse JSON message
       const message = JSON.parse(event.data);
+      console.log('[WS] Received message', message);
       
       // Handle different message types
       switch (message.type) {
@@ -96,6 +99,10 @@ export class WebSocketClient {
         case 'llm_response':
           this.callbacks.onLLMResponse(message);
           break;
+
+        case 'llm_status':
+          this.callbacks.onLLMStatus(message);
+          break;
         
         default:
           this.callbacks.onMessage(message);
@@ -111,6 +118,7 @@ export class WebSocketClient {
    */
   sendAudio(audioData: ArrayBuffer): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      console.log('[WS] Sending audio chunk', { bytes: audioData.byteLength });
       this.ws.send(audioData);
     }
   }
@@ -120,11 +128,13 @@ export class WebSocketClient {
    */
   sendText(text: string): void {
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      this.ws.send(JSON.stringify({
+      const payload = {
         type: 'text',
         text: text,
         session_id: this.sessionId,
-      }));
+      };
+      console.log('[WS] Sending text message', { ...payload });
+      this.ws.send(JSON.stringify(payload));
     }
   }
 

@@ -53,6 +53,7 @@ class VoiceConversationApp {
       onUtterance: (data) => this.handleUtterance(data),
       onTranscription: (data) => this.handleTranscription(data),
       onLLMResponse: (data) => this.handleLLMResponse(data),
+      onLLMStatus: (data) => this.handleLLMStatus(data),
       onAudioResponse: (blob) => this.handleAudioResponse(blob),
       onMessage: (message) => this.handleMessage(message),
       onError: (error) => this.handleError(error),
@@ -212,6 +213,7 @@ class VoiceConversationApp {
   private handleTranscription(data: any): void {
     // Add transcribed text as user message (what they said)
     this.uiState.addMessage('user', data.text);
+    this.uiState.setStatusMessage('Parsing your speech...');
   }
 
   /**
@@ -221,6 +223,41 @@ class VoiceConversationApp {
     // Add LLM response as assistant message
     this.uiState.addMessage('assistant', data.text);
     this.uiState.setState('idle');
+  }
+
+  /**
+   * Handle LLM status updates (e.g., thinking)
+   */
+  private handleLLMStatus(data: any): void {
+    switch (data.status) {
+      case 'loading': {
+        this.uiState.setState('processing');
+        const message = data.message || 'Loading assistant model...';
+        this.uiState.setStatusMessage(message);
+        this.uiState.addMessage('system', message);
+        break;
+      }
+      case 'thinking': {
+        this.uiState.setState('processing');
+        const message = data.message || 'Assistant is thinking...';
+        this.uiState.setStatusMessage(message);
+        this.uiState.addMessage('system', message);
+        break;
+      }
+      case 'ready': {
+        this.uiState.setState('idle');
+        const message = data.message || 'Assistant is ready.';
+        this.uiState.setStatusMessage(message);
+        this.uiState.addMessage('system', message);
+        break;
+      }
+      case 'complete': {
+        this.uiState.setStatusMessage('Response ready');
+        break;
+      }
+      default:
+        break;
+    }
   }
 
   /**

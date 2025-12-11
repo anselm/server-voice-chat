@@ -19,6 +19,7 @@ export class UIState {
   private state: AppState = 'idle';
   private inputMode: InputMode = 'text';
   private messages: Message[] = [];
+  private customStatusText: string | null = null;
   
   // DOM elements
   private stateIndicator: HTMLElement | null = null;
@@ -51,6 +52,7 @@ export class UIState {
    */
   setState(newState: AppState): void {
     this.state = newState;
+    this.customStatusText = null;
     this.updateStateIndicator();
   }
 
@@ -88,19 +90,19 @@ export class UIState {
     switch (this.state) {
       case 'idle':
         this.stateIndicator.classList.add('state-idle');
-        this.statusText.textContent = 'Ready';
+        this.statusText.textContent = this.customStatusText || 'Ready';
         break;
       case 'listening':
         this.stateIndicator.classList.add('state-listening');
-        this.statusText.textContent = 'Listening...';
+        this.statusText.textContent = this.customStatusText || 'Listening...';
         break;
       case 'processing':
         this.stateIndicator.classList.add('state-processing');
-        this.statusText.textContent = 'Processing...';
+        this.statusText.textContent = this.customStatusText || 'Processing...';
         break;
       case 'playing':
         this.stateIndicator.classList.add('state-playing');
-        this.statusText.textContent = 'Playing response';
+        this.statusText.textContent = this.customStatusText || 'Playing response';
         break;
     }
   }
@@ -205,5 +207,12 @@ export class UIState {
    */
   showError(error: string): void {
     this.addMessage('system', `Error: ${error}`);
+  }
+
+  setStatusMessage(message: string): void {
+    this.customStatusText = message;
+    if (this.statusText) {
+      this.statusText.textContent = message;
+    }
   }
 }

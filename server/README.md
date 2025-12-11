@@ -51,6 +51,14 @@ npm run server
 
 The service listens on `ws://0.0.0.0:8080/ws/audio` and exposes `http://0.0.0.0:8080/health` for readiness checks.
 
+To serve the compiled client from the same process, build the frontend first:
+
+```bash
+npm run build:client
+```
+
+Once built, visiting `http://0.0.0.0:8080/` loads the static SPA bundled in `client/dist`. Asset requests (e.g., `/assets/*.js`) are handled automatically by FastAPI.
+
 ## Message Flow
 
 ```json
@@ -94,7 +102,7 @@ The service listens on `ws://0.0.0.0:8080/ws/audio` and exposes `http://0.0.0.0:
 - `config.py` – Central configuration with environment-variable overrides
 - `vad.py` – Silero VAD loader and `UtteranceDetector`
 - `transcription.py` – Whisper model loading and transcription helper
-- `llm.py` – vLLM model loader and response generator
+- `llm.py` – LLM loader (vLLM on GPU, transformers fallback on CPU)
 - `server.py` – Minimal Uvicorn entry point
 
 ## Configuration
@@ -107,6 +115,12 @@ export WHISPER_MODEL=base
 
 # vLLM model ID (defaults to TinyLlama to avoid auth requirements)
 export LLM_MODEL_ID="TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+
+# Optional CPU-friendly model when GPUs are unavailable
+export LLM_CPU_MODEL_ID="TinyLlama/TinyLlama-1.1B-Chat-v1.0"
+
+# Backend selection: auto | vllm | transformers
+export LLM_BACKEND=auto
 
 # Optional Hugging Face token for gated models like Meta-Llama-3.2
 export HF_TOKEN="hf_xxx"
@@ -124,6 +138,7 @@ Audio/VAD parameters such as `FRAME_SIZE`, `VAD_PROB_THRESHOLD`, `MIN_UTT_FRAMES
 - The default `TinyLlama/TinyLlama-1.1B-Chat-v1.0` model runs without authentication.
 - To use a gated model (e.g., `meta-llama/Meta-Llama-3.2-3B-Instruct`), export `HF_TOKEN` with a valid Hugging Face access token before launching the server.
 - Adjust `LLM_MAX_MODEL_LEN` if you pick a model with a larger context window.
+- Without an NVIDIA GPU, the server automatically switches to the transformers backend on CPU and can optionally use `LLM_CPU_MODEL_ID` for a lighter-weight model. Force GPU usage (when supported) with `LLM_BACKEND=vllm`.
 
 ## Troubleshooting
 

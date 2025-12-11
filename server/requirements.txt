@@ -7,3 +7,4 @@ websockets
 packaging
 openai-whisper
 vllm
+transformers

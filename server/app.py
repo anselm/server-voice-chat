@@ -2,19 +2,38 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import uuid
-from typing import Dict
+from pathlib import Path
+from typing import Dict, Set
 
 import numpy as np
-from fastapi import FastAPI, Query, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
-from config import FRAME_SIZE, SAMPLE_RATE
-from llm import generate_llm_response
+from config import FRAME_SIZE, LOG_PREFIX, SAMPLE_RATE
+from llm import (
+    generate_llm_response,
+    get_llm_backend,
+    get_llm_model_id,
+    is_llm_ready,
+    wait_until_ready,
+    warm_llm,
+)
 from transcription import transcribe_audio
 from vad import UtteranceDetector
+
+logger = logging.getLogger("voice_server")
+if not logger.handlers:
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    logger.addHandler(handler)
+logger.setLevel(logging.INFO)
+logger.propagate = False
 
 app = FastAPI()
 
@@ -26,8 +45,57 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+BASE_DIR = Path(__file__).resolve().parent
+CLIENT_DIST_DIR = BASE_DIR.parent / "client" / "dist"
+INDEX_FILE = CLIENT_DIST_DIR / "index.html"
+ASSETS_DIR = CLIENT_DIST_DIR / "assets"
+ROOT_STATIC_FILES = ["favicon.ico", "manifest.webmanifest", "robots.txt"]
+
+if CLIENT_DIST_DIR.exists():
+    logger.info("%s Serving compiled client from %s", LOG_PREFIX, CLIENT_DIST_DIR)
+    if ASSETS_DIR.exists():
+        app.mount("/assets", StaticFiles(directory=ASSETS_DIR), name="assets")
+    else:
+        logger.warning("%s Client assets directory missing at %s", LOG_PREFIX, ASSETS_DIR)
+else:
+    logger.info("%s Compiled client directory not found at %s", LOG_PREFIX, CLIENT_DIST_DIR)
+
+
+@app.get("/", include_in_schema=False)
+async def serve_root() -> FileResponse:
+    if INDEX_FILE.exists():
+        return FileResponse(INDEX_FILE)
+    raise HTTPException(status_code=404, detail="Client build not found")
+
+
+def _make_static_route(file_path: Path):
+    async def _static() -> FileResponse:
+        if file_path.exists():
+            return FileResponse(file_path)
+        raise HTTPException(status_code=404, detail="Asset not found")
+
+    return _static
+
+
+for static_name in ROOT_STATIC_FILES:
+    static_path = CLIENT_DIST_DIR / static_name
+    if static_path.exists():
+        app.get(f"/{static_name}", include_in_schema=False)(_make_static_route(static_path))
+
+
+@app.on_event("startup")
+async def startup_event() -> None:
+    asyncio.create_task(_warm_llm_background())
+
 sessions: Dict[str, UtteranceDetector] = {}
 session_utt_counters: Dict[str, int] = {}
+session_tasks: Dict[str, Set[asyncio.Task]] = {}
+
+
+def _remove_session_task(session_id: str, task: asyncio.Task) -> None:
+    tasks = session_tasks.get(session_id)
+    if tasks is not None:
+        tasks.discard(task)
 
 
 @app.get("/health")
@@ -41,16 +109,42 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
 
     if not session_id:
         session_id = str(uuid.uuid4())
+        logger.info("%s Assigned new session_id=%s", LOG_PREFIX, session_id)
+    else:
+        logger.info("%s Incoming connection with session_id=%s", LOG_PREFIX, session_id)
 
-    detector = sessions.get(session_id)
-    if detector is None:
-        detector = UtteranceDetector()
-        sessions[session_id] = detector
-
-    if session_id not in session_utt_counters:
-        session_utt_counters[session_id] = 0
+    detector = sessions.setdefault(session_id, UtteranceDetector())
+    session_utt_counters.setdefault(session_id, 0)
+    session_tasks.setdefault(session_id, set())
 
     await websocket.send_json({"type": "session", "session_id": session_id})
+    logger.info("%s Session %s handshake completed", LOG_PREFIX, session_id)
+
+    if is_llm_ready():
+        await websocket.send_json({
+            "type": "llm_status",
+            "session_id": session_id,
+            "utterance_id": 0,
+            "status": "ready",
+            "message": f"Assistant is ready (backend: {get_llm_backend()}, model: {get_llm_model_id()}).",
+        })
+        logger.info("%s Session %s notified assistant ready immediately", LOG_PREFIX, session_id)
+    else:
+        await websocket.send_json({
+            "type": "llm_status",
+            "session_id": session_id,
+            "utterance_id": 0,
+            "status": "loading",
+            "message": "Loading assistant model...",
+        })
+        logger.info("%s Session %s awaiting assistant warm-up", LOG_PREFIX, session_id)
+        readiness_task = asyncio.create_task(
+            _notify_llm_ready(websocket, session_id)
+        )
+        session_tasks[session_id].add(readiness_task)
+        readiness_task.add_done_callback(
+            lambda t, sid=session_id: _remove_session_task(sid, t)
+        )
 
     try:
         while True:
@@ -58,6 +152,7 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
 
             message_type = message.get("type")
             if message_type == "websocket.disconnect":
+                logger.info("%s Session %s disconnected", LOG_PREFIX, session_id)
                 break
             if message_type != "websocket.receive":
                 continue
@@ -67,9 +162,14 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
                 try:
                     data = json.loads(text_payload)
                 except json.JSONDecodeError:
+                    logger.warning("%s Session %s received invalid JSON payload", LOG_PREFIX, session_id)
                     continue
 
                 if data.get("type") == "text":
+                    truncated_text = data.get("text", "")
+                    if truncated_text and len(truncated_text) > 200:
+                        truncated_text = truncated_text[:200] + "..."
+                    logger.info("%s Session %s received text input: %s", LOG_PREFIX, session_id, truncated_text)
                     await websocket.send_json({
                         "type": "text",
                         "text": f"Server received: {data.get('text', '')}",
@@ -82,6 +182,12 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
                 continue
 
             samples = np.frombuffer(audio_payload, dtype=np.int16)
+            logger.info(
+                "%s Session %s received audio chunk (%d samples)",
+                LOG_PREFIX,
+                session_id,
+                samples.shape[0],
+            )
 
             remainder = samples.shape[0] % FRAME_SIZE
             if remainder:
@@ -98,6 +204,15 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
                 num_samples = int(utterance.shape[0])
                 duration_sec = num_samples / float(SAMPLE_RATE)
 
+                logger.info(
+                    "%s Session %s detected utterance %d (%d samples, %.2fs)",
+                    LOG_PREFIX,
+                    session_id,
+                    utt_id,
+                    num_samples,
+                    duration_sec,
+                )
+
                 await websocket.send_json({
                     "type": "utterance",
                     "session_id": session_id,
@@ -107,35 +222,161 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
                     "duration_seconds": duration_sec,
                 })
 
-                try:
-                    transcription = transcribe_audio(utterance, SAMPLE_RATE)
+                task = asyncio.create_task(
+                    _process_utterance(
+                        websocket,
+                        session_id,
+                        utt_id,
+                        utterance.copy(),
+                    )
+                )
 
-                    await websocket.send_json({
-                        "type": "transcription",
-                        "session_id": session_id,
-                        "utterance_id": utt_id,
-                        "text": transcription,
-                    })
-
-                    if transcription.strip():
-                        llm_response = generate_llm_response(transcription)
-
-                        await websocket.send_json({
-                            "type": "llm_response",
-                            "session_id": session_id,
-                            "utterance_id": utt_id,
-                            "text": llm_response,
-                        })
-
-                except Exception as exc:
-                    await websocket.send_json({
-                        "type": "error",
-                        "session_id": session_id,
-                        "message": f"Processing failed: {exc}",
-                    })
+                session_tasks[session_id].add(task)
+                task.add_done_callback(
+                    lambda t, sid=session_id: _remove_session_task(sid, t)
+                )
 
     except WebSocketDisconnect:
-        pass
+        logger.info("%s Session %s disconnected (client closed)", LOG_PREFIX, session_id)
     except Exception as exc:
-        print(f"WebSocket error for session {session_id}: {exc}")
+        logger.exception("%s WebSocket error for session %s: %s", LOG_PREFIX, session_id, exc)
         await websocket.close()
+    finally:
+        tasks = session_tasks.pop(session_id, set())
+        for task in tasks:
+            task.cancel()
+        sessions.pop(session_id, None)
+        session_utt_counters.pop(session_id, None)
+
+
+async def _notify_llm_ready(websocket: WebSocket, session_id: str) -> None:
+    try:
+        await wait_until_ready()
+        await websocket.send_json({
+            "type": "llm_status",
+            "session_id": session_id,
+            "utterance_id": 0,
+            "status": "ready",
+            "message": f"Assistant is ready (backend: {get_llm_backend()}, model: {get_llm_model_id()}).",
+        })
+        logger.info("%s Session %s notified LLM ready", LOG_PREFIX, session_id)
+    except asyncio.CancelledError:
+        logger.info("%s Session %s readiness notification cancelled", LOG_PREFIX, session_id)
+    except Exception as exc:
+        logger.debug(
+            "%s Failed to notify session %s about LLM readiness: %s",
+            LOG_PREFIX,
+            session_id,
+            exc,
+        )
+
+
+async def _process_utterance(
+    websocket: WebSocket,
+    session_id: str,
+    utterance_id: int,
+    audio_samples: np.ndarray,
+) -> None:
+    loop = asyncio.get_running_loop()
+
+    try:
+        logger.info(
+            "%s Session %s transcribing utterance %d",
+            LOG_PREFIX,
+            session_id,
+            utterance_id,
+        )
+        transcription = await loop.run_in_executor(
+            None,
+            transcribe_audio,
+            audio_samples,
+            SAMPLE_RATE,
+        )
+
+        await websocket.send_json({
+            "type": "transcription",
+            "session_id": session_id,
+            "utterance_id": utterance_id,
+            "text": transcription,
+        })
+
+        truncated_transcription = transcription
+        if truncated_transcription and len(truncated_transcription) > 200:
+            truncated_transcription = truncated_transcription[:200] + "..."
+        logger.info(
+            "%s Session %s transcription ready for utterance %d: %s",
+            LOG_PREFIX,
+            session_id,
+            utterance_id,
+            truncated_transcription,
+        )
+
+        if transcription.strip():
+            logger.info(
+                "%s Session %s generating LLM response for utterance %d",
+                LOG_PREFIX,
+                session_id,
+                utterance_id,
+            )
+            await websocket.send_json({
+                "type": "llm_status",
+                "session_id": session_id,
+                "utterance_id": utterance_id,
+                "status": "thinking",
+                "message": "Assistant is thinking...",
+            })
+            llm_response = await loop.run_in_executor(
+                None,
+                generate_llm_response,
+                transcription,
+            )
+
+            await websocket.send_json({
+                "type": "llm_response",
+                "session_id": session_id,
+                "utterance_id": utterance_id,
+                "text": llm_response,
+            })
+            await websocket.send_json({
+                "type": "llm_status",
+                "session_id": session_id,
+                "utterance_id": utterance_id,
+                "status": "complete",
+            })
+            logger.info(
+                "%s Session %s LLM response delivered for utterance %d",
+                LOG_PREFIX,
+                session_id,
+                utterance_id,
+            )
+
+    except asyncio.CancelledError:
+        logger.info(
+            "%s Session %s utterance %d task cancelled",
+            LOG_PREFIX,
+            session_id,
+            utterance_id,
+        )
+    except Exception as exc:
+        logger.exception(
+            "%s Session %s processing error for utterance %d: %s",
+            LOG_PREFIX,
+            session_id,
+            utterance_id,
+            exc,
+        )
+        await websocket.send_json({
+            "type": "error",
+            "session_id": session_id,
+            "message": f"Processing failed: {exc}",
+        })
+
+
+async def _warm_llm_background() -> None:
+    loop = asyncio.get_running_loop()
+    try:
+        logger.info("%s Pre-warming LLM model", LOG_PREFIX)
+        await loop.run_in_executor(None, warm_llm)
+        logger.info("%s LLM pre-warm complete", LOG_PREFIX)
+    except Exception as exc:
+        logger.exception("%s Failed to pre-warm LLM: %s", LOG_PREFIX, exc)

@@ -20,6 +20,10 @@ LLM_MODEL_ID = os.getenv(
     "LLM_MODEL_ID",
     "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
 )
+LLM_CPU_MODEL_ID = os.getenv(
+    "LLM_CPU_MODEL_ID",
+    "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+)
 LLM_SYSTEM_PROMPT = os.getenv(
     "LLM_SYSTEM_PROMPT",
     "You are a helpful, friendly AI assistant. Provide clear, concise responses.",
@@ -28,6 +32,7 @@ LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0.7"))
 LLM_TOP_P = float(os.getenv("LLM_TOP_P", "0.9"))
 LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "256"))
 LLM_MAX_MODEL_LEN = int(os.getenv("LLM_MAX_MODEL_LEN", "2048"))
+LLM_BACKEND = os.getenv("LLM_BACKEND", "auto").lower()
 HF_TOKEN = os.getenv("HF_TOKEN")
 
 # Misc

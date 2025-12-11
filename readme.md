@@ -1,6 +1,6 @@
 # Streaming Audio Voice Conversation
 
-A WebSocket-based client-server application for real-time voice conversations with Silero VAD, Whisper transcription, and vLLM-powered responses.
+A WebSocket-based client-server application for real-time voice conversations with Silero VAD, Whisper transcription, and GPU/CPU adaptive LLM responses.
 
 ## Project Structure
 
@@ -19,7 +19,7 @@ streaming-audio/
 └── server/          # Python + FastAPI backend
   ├── app.py               # FastAPI wiring + WebSocket loop
   ├── config.py            # Central configuration and env overrides
-  ├── llm.py               # vLLM response generation utilities
+  ├── llm.py               # LLM loader (vLLM on GPU, transformers fallback on CPU)
   ├── transcription.py     # Whisper transcription helpers
   ├── vad.py               # Silero VAD streaming detector
   ├── server.py            # Entry point for uvicorn execution
@@ -50,6 +50,13 @@ npm run install:client
 
 ### 2. Run the Application
 
+**Optional (recommended for single-service hosting): Build the client once so the server can serve the compiled SPA.**
+```bash
+npm run build:client
+```
+
+### 3. Run the Application
+
 **Terminal 1 - Start Server:**
 ```bash
 cd server
@@ -73,6 +80,8 @@ npm run client
 ```
 
 Then open http://localhost:8000 in your browser.
+
+After running `npm run build:client`, the Python server also serves the compiled client at http://localhost:8080/. Use this when you prefer a single-process deployment. The Vite dev server (`npm run client`) remains available for live-reload development.
 
 ## How It Works
 
@@ -131,7 +140,7 @@ The server streams multiple message types during a session:
 **Server:**
 - Silero VAD-based utterance detection
 - Whisper speech-to-text for each detected utterance
-- vLLM-powered assistant responses with configurable models
+- LLM responses via vLLM on GPU or transformers fallback on CPU
 - Echo handling for typed text messages
 - Centralised configuration via `server/config.py`
 
@@ -146,6 +155,8 @@ VITE_SERVER_URL=ws://localhost:8080
 ```bash
 export WHISPER_MODEL=base
 export LLM_MODEL_ID=TinyLlama/TinyLlama-1.1B-Chat-v1.0
+export LLM_CPU_MODEL_ID=TinyLlama/TinyLlama-1.1B-Chat-v1.0
+export LLM_BACKEND=auto # auto | vllm | transformers
 export HF_TOKEN=hf_xxx # Only required for gated Hugging Face models such as Meta-Llama-3.2
 ```
 

@@ -31,10 +31,24 @@ export interface LLMResponseMessage {
   text: string;
 }
 
+export interface LLMStatusMessage {
+  type: 'llm_status';
+  session_id: string;
+  utterance_id: number;
+  status: 'loading' | 'thinking' | 'ready' | 'complete';
+  message?: string;
+}
+
 export interface TextMessage {
   type: 'text';
   text: string;
   session_id: string;
 }
 
-export type ServerMessage = SessionMessage | UtteranceMessage | TranscriptionMessage | LLMResponseMessage | TextMessage;
+export type ServerMessage =
+  | SessionMessage
+  | UtteranceMessage
+  | TranscriptionMessage
+  | LLMResponseMessage
+  | LLMStatusMessage
+  | TextMessage;
