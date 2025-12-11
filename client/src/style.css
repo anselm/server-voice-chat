@@ -1,0 +1,191 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    @apply box-border;
+  }
+  
+  body {
+    @apply antialiased;
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
+      'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
+      sans-serif;
+  }
+}
+
+@layer components {
+  /* App Container */
+  .app-container {
+    @apply w-full max-w-2xl mx-auto flex flex-col;
+    min-height: min(90vh, 800px);
+    max-height: 90vh;
+  }
+
+  /* Glassmorphic Panel */
+  .glass-panel {
+    @apply rounded-2xl backdrop-blur-xl border border-white/10 shadow-2xl;
+    background: rgba(255, 255, 255, 0.05);
+  }
+
+  /* State Indicator */
+  .state-indicator {
+    @apply w-3 h-3 rounded-full transition-all duration-300;
+  }
+
+  .state-idle {
+    @apply bg-gray-500;
+  }
+
+  .state-listening {
+    @apply bg-red-500 animate-pulse;
+    box-shadow: 0 0 20px rgba(239, 68, 68, 0.6);
+  }
+
+  .state-processing {
+    @apply bg-yellow-500 animate-pulse;
+  }
+
+  .state-playing {
+    @apply bg-green-500 animate-pulse;
+    box-shadow: 0 0 20px rgba(34, 197, 94, 0.6);
+  }
+
+  /* Messages Container */
+  .messages-container {
+    @apply flex-1 overflow-y-auto p-6 space-y-4;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+  }
+
+  .messages-container::-webkit-scrollbar {
+    @apply w-2;
+  }
+
+  .messages-container::-webkit-scrollbar-track {
+    @apply bg-transparent;
+  }
+
+  .messages-container::-webkit-scrollbar-thumb {
+    @apply bg-white/20 rounded-full;
+  }
+
+  .messages-container::-webkit-scrollbar-thumb:hover {
+    @apply bg-white/30;
+  }
+
+  /* Message Bubbles */
+  .message {
+    @apply flex flex-col max-w-[80%] animate-fade-in;
+  }
+
+  .message-user {
+    @apply self-end;
+  }
+
+  .message-user .message-content {
+    @apply bg-blue-600/30 border-blue-500/40 text-white ml-auto;
+  }
+
+  .message-assistant {
+    @apply self-start;
+  }
+
+  .message-assistant .message-content {
+    @apply bg-purple-600/30 border-purple-500/40 text-white mr-auto;
+  }
+
+  .message-system {
+    @apply self-center;
+  }
+
+  .message-system .message-content {
+    @apply bg-gray-700/30 border-gray-600/40 text-gray-300 text-sm italic;
+  }
+
+  .message-content {
+    @apply px-4 py-3 rounded-2xl border backdrop-blur-sm;
+    word-wrap: break-word;
+  }
+
+  .message-time {
+    @apply text-xs text-gray-500 mt-1 px-2;
+  }
+
+  .message-user .message-time {
+    @apply text-right;
+  }
+
+  .message-assistant .message-time {
+    @apply text-left;
+  }
+
+  .message-system .message-time {
+    @apply text-center;
+  }
+
+  /* Input Controls */
+  .mode-btn {
+    @apply flex items-center gap-2 px-4 py-2 rounded-lg transition-all duration-200;
+    @apply bg-white/5 border border-white/10 text-gray-400;
+    @apply hover:bg-white/10 hover:border-white/20;
+  }
+
+  .mode-btn.active {
+    @apply bg-blue-600/30 border-blue-500/50 text-white;
+  }
+
+  .input-field {
+    @apply flex-1 px-4 py-3 rounded-lg bg-white/5 border border-white/10;
+    @apply text-white placeholder-gray-500 outline-none;
+    @apply focus:bg-white/10 focus:border-blue-500/50 transition-all;
+  }
+
+  .input-field:disabled {
+    @apply opacity-50 cursor-not-allowed;
+  }
+
+  .send-btn {
+    @apply px-4 py-3 rounded-lg bg-blue-600/30 border border-blue-500/50;
+    @apply text-white transition-all duration-200;
+    @apply hover:bg-blue-600/50 hover:scale-105 active:scale-95;
+  }
+
+  .send-btn:disabled {
+    @apply opacity-50 cursor-not-allowed hover:scale-100;
+  }
+}
+
+/* Animations */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fade-in 0.3s ease-out;
+}
+
+/* Mobile Responsiveness */
+@media (max-width: 640px) {
+  .app-container {
+    @apply max-w-full;
+    min-height: 100vh;
+    max-height: 100vh;
+  }
+
+  .message {
+    @apply max-w-[90%];
+  }
+
+  .mode-btn span {
+    @apply hidden;
+  }
+}

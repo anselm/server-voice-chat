@@ -1,0 +1,38 @@
+# Node / Vite artifacts
+node_modules/
+client/dist/
+client/dist-ssr/
+client/.vite/
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+*.so
+*.pyd
+*.egg-info/
+
+# Virtual environments
+server/venv/
+.venv/
+venv/
+
+# Environment and secrets
+.env
+.env.*
+client/.env.local
+
+# Logs
+*.log
+npm-debug.log*
+
+# IDE / Editor
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db

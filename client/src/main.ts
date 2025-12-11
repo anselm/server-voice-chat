@@ -1,0 +1,275 @@
+/**
+ * Main application entry point
+ */
+
+import { AudioManager } from './audioManager';
+import { WebSocketClient } from './websocketClient';
+import { UIState } from './uiState';
+import { generateUUID } from './utils';
+
+class VoiceConversationApp {
+  private audioManager: AudioManager;
+  private wsClient: WebSocketClient;
+  private uiState: UIState;
+  private sessionId: string;
+  private isRecording = false;
+
+  constructor() {
+    // Generate unique session ID
+    this.sessionId = generateUUID();
+    
+    // Initialize UI state
+    this.uiState = new UIState();
+    
+    // Initialize audio manager
+    this.audioManager = new AudioManager({
+      onAudioData: (data) => this.handleAudioData(data),
+      onError: (error) => this.handleError(error),
+    });
+
+    // Setup playback state callback
+    this.audioManager.onPlaybackStateChange((isPlaying) => {
+      if (isPlaying) {
+        this.uiState.setState('playing');
+        // Stop recording while playing
+        if (this.isRecording) {
+          this.stopRecording();
+        }
+      } else {
+        this.uiState.setState('idle');
+        // Resume recording if in voice mode
+        if (this.uiState.getInputMode() === 'voice' && !this.isRecording) {
+          this.startRecording();
+        }
+      }
+    });
+
+    // Get server URL from environment
+    const serverUrl = import.meta.env.VITE_SERVER_URL || 'ws://localhost:8080';
+    
+    // Initialize WebSocket client
+    this.wsClient = new WebSocketClient(serverUrl, this.sessionId, {
+      onSessionCreated: (sessionId) => this.handleSessionCreated(sessionId),
+      onUtterance: (data) => this.handleUtterance(data),
+      onTranscription: (data) => this.handleTranscription(data),
+      onLLMResponse: (data) => this.handleLLMResponse(data),
+      onAudioResponse: (blob) => this.handleAudioResponse(blob),
+      onMessage: (message) => this.handleMessage(message),
+      onError: (error) => this.handleError(error),
+      onConnected: () => this.handleConnected(),
+      onDisconnected: () => this.handleDisconnected(),
+    });
+
+    // Initialize app
+    this.init();
+  }
+
+  /**
+   * Initialize application
+   */
+  private init(): void {
+    // Connect to server
+    this.wsClient.connect();
+    
+    // Setup event listeners
+    this.setupEventListeners();
+    
+    // Add welcome message
+    this.uiState.addMessage('system', 'Welcome! Choose text or voice mode to start.');
+  }
+
+  /**
+   * Setup DOM event listeners
+   */
+  private setupEventListeners(): void {
+    // Voice mode button
+    const voiceBtn = document.getElementById('voice-btn');
+    voiceBtn?.addEventListener('click', () => this.switchToVoiceMode());
+
+    // Text mode button
+    const textBtn = document.getElementById('text-btn');
+    textBtn?.addEventListener('click', () => this.switchToTextMode());
+
+    // Input form submission
+    const form = document.getElementById('input-form');
+    form?.addEventListener('submit', (e) => {
+      e.preventDefault();
+      this.handleTextSubmit();
+    });
+
+    // Enter key in input field
+    const inputField = document.getElementById('input-field') as HTMLInputElement;
+    inputField?.addEventListener('keypress', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        this.handleTextSubmit();
+      }
+    });
+  }
+
+  /**
+   * Switch to voice mode
+   */
+  private async switchToVoiceMode(): Promise<void> {
+    if (this.uiState.getInputMode() === 'voice') return;
+    
+    this.uiState.setInputMode('voice');
+    await this.startRecording();
+  }
+
+  /**
+   * Switch to text mode
+   */
+  private switchToTextMode(): void {
+    if (this.uiState.getInputMode() === 'text') return;
+    
+    this.uiState.setInputMode('text');
+    this.stopRecording();
+  }
+
+  /**
+   * Start recording audio
+   */
+  private async startRecording(): Promise<void> {
+    // Don't start if already playing
+    if (this.audioManager.isPlayingAudio()) {
+      return;
+    }
+
+    try {
+      await this.audioManager.startRecording();
+      this.isRecording = true;
+      this.uiState.setState('listening');
+      this.uiState.addMessage('system', 'Microphone activated. Speak now...');
+    } catch (error) {
+      this.handleError(error as Error);
+      // Fall back to text mode
+      this.switchToTextMode();
+    }
+  }
+
+  /**
+   * Stop recording audio
+   */
+  private stopRecording(): void {
+    if (!this.isRecording) return;
+    
+    this.audioManager.stopRecording();
+    this.isRecording = false;
+    this.uiState.setState('idle');
+  }
+
+  /**
+   * Handle audio data from microphone
+   */
+  private handleAudioData(data: ArrayBuffer): void {
+    if (this.wsClient.isConnected() && this.isRecording) {
+      this.wsClient.sendAudio(data);
+    }
+  }
+
+  /**
+   * Handle text input submission
+   */
+  private handleTextSubmit(): void {
+    const text = this.uiState.getInputValue().trim();
+    if (!text) return;
+
+    // Add user message to UI
+    this.uiState.addMessage('user', text);
+    
+    // Send to server
+    this.wsClient.sendText(text);
+    
+    // Clear input
+    this.uiState.clearInput();
+    
+    // Update state
+    this.uiState.setState('processing');
+  }
+
+  /**
+   * Handle session created
+   */
+  private handleSessionCreated(sessionId: string): void {
+    this.sessionId = sessionId;
+    const sessionEl = document.getElementById('session-id');
+    if (sessionEl) {
+      sessionEl.textContent = `Session: ${sessionId.substring(0, 8)}...`;
+    }
+  }
+  /**
+   * Handle utterance detected
+   */
+  private handleUtterance(data: any): void {
+    const message = `Utterance detected: ${data.duration_seconds.toFixed(2)}s`;
+    this.uiState.addMessage('system', message);
+    this.uiState.setState('processing');
+  }
+  /**
+   * Handle transcription from server
+   */
+  private handleTranscription(data: any): void {
+    // Add transcribed text as user message (what they said)
+    this.uiState.addMessage('user', data.text);
+  }
+
+  /**
+   * Handle LLM response from server
+   */
+  private handleLLMResponse(data: any): void {
+    // Add LLM response as assistant message
+    this.uiState.addMessage('assistant', data.text);
+    this.uiState.setState('idle');
+  }
+
+  /**
+   * Handle audio response from server
+   */
+  private handleAudioResponse(audioBlob: Blob): void {
+    this.audioManager.queueAudio(audioBlob);
+  }
+
+  /**
+   * Handle generic message from server
+   */
+  private handleMessage(message: any): void {
+    // Handle different message types
+    if (message.text) {
+      this.uiState.addMessage('assistant', message.text);
+      this.uiState.setState('idle');
+    } else {
+      console.log('Received message:', message);
+    }
+  }
+
+  /**
+   * Handle connection established
+   */
+  private handleConnected(): void {
+    this.uiState.setConnected(true);
+    this.uiState.addMessage('system', 'Connected to server');
+  }
+
+  /**
+   * Handle connection lost
+   */
+  private handleDisconnected(): void {
+    this.uiState.setConnected(false);
+    this.stopRecording();
+  }
+
+  /**
+   * Handle errors
+   */
+  private handleError(error: Error): void {
+    console.error('Error:', error);
+    this.uiState.showError(error.message);
+    this.uiState.setState('idle');
+  }
+}
+
+// Initialize app when DOM is ready
+document.addEventListener('DOMContentLoaded', () => {
+  new VoiceConversationApp();
+});

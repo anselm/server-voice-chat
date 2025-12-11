@@ -1,0 +1,156 @@
+/**
+ * AudioManager: Handles microphone input, streaming, and audio playback
+ */
+
+export type AudioManagerCallbacks = {
+  onAudioData: (data: ArrayBuffer) => void;
+  onError: (error: Error) => void;
+};
+
+export class AudioManager {
+  private mediaStream: MediaStream | null = null;
+  private audioContext: AudioContext | null = null;
+  private workletNode: AudioWorkletNode | null = null;
+  private callbacks: AudioManagerCallbacks;
+  
+  // Playback queue
+  private audioQueue: Blob[] = [];
+  private isPlaying = false;
+  private playbackStateCallback: ((isPlaying: boolean) => void) | null = null;
+
+  constructor(callbacks: AudioManagerCallbacks) {
+    this.callbacks = callbacks;
+  }
+
+  /**
+   * Request microphone access and start streaming
+   */
+  async startRecording(): Promise<void> {
+    try {
+      this.mediaStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+          sampleRate: 16000,
+        }
+      });
+
+      this.audioContext = new AudioContext({ sampleRate: 16000 });
+      const source = this.audioContext.createMediaStreamSource(this.mediaStream);
+      
+      // Use ScriptProcessorNode for simplicity (deprecated but widely supported)
+      // For production, consider AudioWorklet
+      const bufferSize = 4096;
+      const processor = this.audioContext.createScriptProcessor(bufferSize, 1, 1);
+      
+      processor.onaudioprocess = (e) => {
+        const inputData = e.inputBuffer.getChannelData(0);
+        // Convert Float32 to Int16
+        const int16Data = new Int16Array(inputData.length);
+        for (let i = 0; i < inputData.length; i++) {
+          const s = Math.max(-1, Math.min(1, inputData[i]));
+          int16Data[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+        }
+        this.callbacks.onAudioData(int16Data.buffer);
+      };
+
+      source.connect(processor);
+      processor.connect(this.audioContext.destination);
+      
+      this.workletNode = processor as any; // Store for cleanup
+      
+    } catch (error) {
+      this.callbacks.onError(error as Error);
+      throw error;
+    }
+  }
+
+  /**
+   * Stop recording and release microphone
+   */
+  stopRecording(): void {
+    if (this.workletNode) {
+      this.workletNode.disconnect();
+      this.workletNode = null;
+    }
+    
+    if (this.audioContext) {
+      this.audioContext.close();
+      this.audioContext = null;
+    }
+    
+    if (this.mediaStream) {
+      this.mediaStream.getTracks().forEach(track => track.stop());
+      this.mediaStream = null;
+    }
+  }
+
+  /**
+   * Add audio blob to playback queue
+   */
+  queueAudio(audioBlob: Blob): void {
+    this.audioQueue.push(audioBlob);
+    if (!this.isPlaying) {
+      this.playNext();
+    }
+  }
+
+  /**
+   * Play next audio in queue
+   */
+  private async playNext(): Promise<void> {
+    if (this.audioQueue.length === 0) {
+      this.isPlaying = false;
+      this.playbackStateCallback?.(false);
+      return;
+    }
+
+    this.isPlaying = true;
+    this.playbackStateCallback?.(true);
+
+    const audioBlob = this.audioQueue.shift()!;
+    const audioUrl = URL.createObjectURL(audioBlob);
+    const audio = new Audio(audioUrl);
+
+    audio.onended = () => {
+      URL.revokeObjectURL(audioUrl);
+      this.playNext();
+    };
+
+    audio.onerror = () => {
+      URL.revokeObjectURL(audioUrl);
+      console.error('Audio playback error');
+      this.playNext();
+    };
+
+    try {
+      await audio.play();
+    } catch (error) {
+      console.error('Failed to play audio:', error);
+      URL.revokeObjectURL(audioUrl);
+      this.playNext();
+    }
+  }
+
+  /**
+   * Set callback for playback state changes
+   */
+  onPlaybackStateChange(callback: (isPlaying: boolean) => void): void {
+    this.playbackStateCallback = callback;
+  }
+
+  /**
+   * Check if currently playing audio
+   */
+  isPlayingAudio(): boolean {
+    return this.isPlaying;
+  }
+
+  /**
+   * Clear audio queue
+   */
+  clearQueue(): void {
+    this.audioQueue = [];
+  }
+}
