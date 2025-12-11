@@ -37,3 +37,4 @@ HF_TOKEN = os.getenv("HF_TOKEN")
 
 # Misc
 LOG_PREFIX = os.getenv("LOG_PREFIX", "[voice-server]")
+BARGE_IN_ENABLED = os.getenv("BARGE_IN_ENABLED", "true").lower() not in {"0", "false", "no"}

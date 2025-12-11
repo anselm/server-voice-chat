@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from config import FRAME_SIZE, LOG_PREFIX, SAMPLE_RATE
+from config import BARGE_IN_ENABLED, FRAME_SIZE, LOG_PREFIX, SAMPLE_RATE
 from llm import (
     generate_llm_response,
     get_llm_backend,
@@ -90,12 +90,18 @@ async def startup_event() -> None:
 sessions: Dict[str, UtteranceDetector] = {}
 session_utt_counters: Dict[str, int] = {}
 session_tasks: Dict[str, Set[asyncio.Task]] = {}
+session_processing_tasks: Dict[str, Dict[asyncio.Task, int]] = {}
+session_generation_counters: Dict[str, int] = {}
+session_active_generations: Dict[str, int] = {}
 
 
 def _remove_session_task(session_id: str, task: asyncio.Task) -> None:
     tasks = session_tasks.get(session_id)
     if tasks is not None:
         tasks.discard(task)
+    processing = session_processing_tasks.get(session_id)
+    if processing is not None:
+        processing.pop(task, None)
 
 
 @app.get("/health")
@@ -116,6 +122,9 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
     detector = sessions.setdefault(session_id, UtteranceDetector())
     session_utt_counters.setdefault(session_id, 0)
     session_tasks.setdefault(session_id, set())
+    session_processing_tasks.setdefault(session_id, {})
+    session_generation_counters.setdefault(session_id, 0)
+    session_active_generations.setdefault(session_id, 0)
 
     await websocket.send_json({"type": "session", "session_id": session_id})
     logger.info("%s Session %s handshake completed", LOG_PREFIX, session_id)
@@ -170,6 +179,14 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
                     if truncated_text and len(truncated_text) > 200:
                         truncated_text = truncated_text[:200] + "..."
                     logger.info("%s Session %s received text input: %s", LOG_PREFIX, session_id, truncated_text)
+                    if BARGE_IN_ENABLED:
+                        _register_generation(session_id)
+                        await _handle_barge_in(
+                            websocket,
+                            session_id,
+                            reason="text",
+                            new_utterance_id=None,
+                        )
                     await websocket.send_json({
                         "type": "text",
                         "text": f"Server received: {data.get('text', '')}",
@@ -213,6 +230,17 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
                     duration_sec,
                 )
 
+                if BARGE_IN_ENABLED:
+                    generation_id = _register_generation(session_id)
+                    await _handle_barge_in(
+                        websocket,
+                        session_id,
+                        reason="new_utterance",
+                        new_utterance_id=utt_id,
+                    )
+                else:
+                    generation_id = session_active_generations.get(session_id, 0)
+
                 await websocket.send_json({
                     "type": "utterance",
                     "session_id": session_id,
@@ -228,10 +256,12 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
                         session_id,
                         utt_id,
                         utterance.copy(),
+                        generation_id,
                     )
                 )
 
                 session_tasks[session_id].add(task)
+                session_processing_tasks[session_id][task] = utt_id
                 task.add_done_callback(
                     lambda t, sid=session_id: _remove_session_task(sid, t)
                 )
@@ -247,6 +277,9 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
             task.cancel()
         sessions.pop(session_id, None)
         session_utt_counters.pop(session_id, None)
+        session_processing_tasks.pop(session_id, None)
+        session_generation_counters.pop(session_id, None)
+        session_active_generations.pop(session_id, None)
 
 
 async def _notify_llm_ready(websocket: WebSocket, session_id: str) -> None:
@@ -276,6 +309,7 @@ async def _process_utterance(
     session_id: str,
     utterance_id: int,
     audio_samples: np.ndarray,
+    generation_id: int,
 ) -> None:
     loop = asyncio.get_running_loop()
 
@@ -292,6 +326,15 @@ async def _process_utterance(
             audio_samples,
             SAMPLE_RATE,
         )
+
+        if generation_id != session_active_generations.get(session_id):
+            logger.info(
+                "%s Session %s skipping transcription for utterance %d (stale generation)",
+                LOG_PREFIX,
+                session_id,
+                utterance_id,
+            )
+            return
 
         await websocket.send_json({
             "type": "transcription",
@@ -331,6 +374,15 @@ async def _process_utterance(
                 transcription,
             )
 
+            if generation_id != session_active_generations.get(session_id):
+                logger.info(
+                    "%s Session %s skipping LLM response for utterance %d (stale generation)",
+                    LOG_PREFIX,
+                    session_id,
+                    utterance_id,
+                )
+                return
+
             await websocket.send_json({
                 "type": "llm_response",
                 "session_id": session_id,
@@ -357,6 +409,7 @@ async def _process_utterance(
             session_id,
             utterance_id,
         )
+        raise
     except Exception as exc:
         logger.exception(
             "%s Session %s processing error for utterance %d: %s",
@@ -380,3 +433,55 @@ async def _warm_llm_background() -> None:
         logger.info("%s LLM pre-warm complete", LOG_PREFIX)
     except Exception as exc:
         logger.exception("%s Failed to pre-warm LLM: %s", LOG_PREFIX, exc)
+
+
+def _register_generation(session_id: str) -> int:
+    counter = session_generation_counters.get(session_id, 0) + 1
+    session_generation_counters[session_id] = counter
+    session_active_generations[session_id] = counter
+    return counter
+
+
+async def _handle_barge_in(
+    websocket: WebSocket,
+    session_id: str,
+    *,
+    reason: str,
+    new_utterance_id: int | None = None,
+) -> None:
+    if not BARGE_IN_ENABLED:
+        return
+
+    processing = session_processing_tasks.get(session_id)
+    if not processing:
+        return
+
+    cancelled_ids = []
+    for task, utt_id in list(processing.items()):
+        if not task.done():
+            task.cancel()
+            cancelled_ids.append(utt_id)
+        processing.pop(task, None)
+
+    if not cancelled_ids:
+        return
+
+    message = {
+        "type": "barge_in",
+        "session_id": session_id,
+        "cancelled_utterance_ids": cancelled_ids,
+        "reason": reason,
+    }
+    if new_utterance_id is not None:
+        message["new_utterance_id"] = new_utterance_id
+
+    await websocket.send_json(message)
+
+    for utt_id in cancelled_ids:
+        await websocket.send_json({
+            "type": "llm_status",
+            "session_id": session_id,
+            "utterance_id": utt_id,
+            "status": "cancelled",
+            "message": "Assistant response interrupted.",
+        })

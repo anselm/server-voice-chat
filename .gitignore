@@ -19,7 +19,9 @@ venv/
 # Environment and secrets
 .env
 .env.*
+!.env.local.example
 client/.env.local
+.env.local.example
 
 # Logs
 *.log

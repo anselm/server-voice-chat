@@ -1,11 +1,7 @@
 # Voice Conversation Server
 
 FastAPI WebSocket backend for streaming voice conversations with Silero VAD, Whisper transcription, and vLLM-powered assistant replies.
-
-## Features
-
-- Streaming voice activity detection to segment utterances in real time
-- Whisper-based transcription for each utterance delivered back to the client
+- **Interrupt handling** (“barge-in”) that cancels in-flight responses when the user speaks again
 - Configurable vLLM completions with TinyLlama as the default open model
 - Typed message echoing so text input receives immediate acknowledgements
 - Per-session state with automatic session identifiers and lightweight memory usage
@@ -25,6 +21,7 @@ cd server
 python3 -m venv venv
 source venv/bin/activate  # macOS/Linux
 pip install -r requirements.txt
+export BARGE_IN_ENABLED=true
 ```
 
 From the project root you can run the helper script instead:

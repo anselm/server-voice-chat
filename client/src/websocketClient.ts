@@ -11,6 +11,7 @@ export type WebSocketCallbacks = {
   onLLMResponse: (data: any) => void;
   onLLMStatus: (data: any) => void;
   onAudioResponse: (audioBlob: Blob) => void;
+  onBargeIn: (data: any) => void;
   onMessage: (message: any) => void;
   onError: (error: Error) => void;
   onConnected: () => void;
@@ -102,6 +103,10 @@ export class WebSocketClient {
 
         case 'llm_status':
           this.callbacks.onLLMStatus(message);
+          break;
+
+        case 'barge_in':
+          this.callbacks.onBargeIn(message);
           break;
         
         default:

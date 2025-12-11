@@ -7,6 +7,10 @@
     "server": "cd server && source venv/bin/activate && python server.py",
     "install:client": "cd client && npm install",
     "install:server": "cd server && python3 -m venv venv && source venv/bin/activate && pip install -r requirements.txt",
-    "build:client": "cd client && npm run build"
+    "build:client": "cd client && npm run build",
+    "start:single": "bash -lc 'if [ -f .env.local ]; then set -a; . .env.local; set +a; cp .env.local client/.env.local; fi; cd client && npm run build && cd ../server && if [ ! -f venv/bin/python ]; then python3 -m venv venv && ./venv/bin/pip install -r requirements.txt; fi && ./venv/bin/python server.py'",
+    "docker:build": "docker build -f docker/Dockerfile -t streaming-audio:local .",
+    "docker:up": "docker compose -f docker/docker-compose.yml up --build",
+    "docker:down": "docker compose -f docker/docker-compose.yml down"
   }
 }

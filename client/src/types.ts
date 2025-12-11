@@ -35,7 +35,7 @@ export interface LLMStatusMessage {
   type: 'llm_status';
   session_id: string;
   utterance_id: number;
-  status: 'loading' | 'thinking' | 'ready' | 'complete';
+  status: 'loading' | 'thinking' | 'ready' | 'complete' | 'cancelled';
   message?: string;
 }
 
@@ -45,10 +45,19 @@ export interface TextMessage {
   session_id: string;
 }
 
+export interface BargeInMessage {
+  type: 'barge_in';
+  session_id: string;
+  reason: string;
+  cancelled_utterance_ids: number[];
+  new_utterance_id?: number;
+}
+
 export type ServerMessage =
   | SessionMessage
   | UtteranceMessage
   | TranscriptionMessage
   | LLMResponseMessage
   | LLMStatusMessage
+  | BargeInMessage
   | TextMessage;

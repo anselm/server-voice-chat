@@ -13,6 +13,8 @@ class VoiceConversationApp {
   private uiState: UIState;
   private sessionId: string;
   private isRecording = false;
+  private isStartingRecording = false;
+  private recordingGeneration = 0;
 
   constructor() {
     // Generate unique session ID
@@ -55,6 +57,7 @@ class VoiceConversationApp {
       onLLMResponse: (data) => this.handleLLMResponse(data),
       onLLMStatus: (data) => this.handleLLMStatus(data),
       onAudioResponse: (blob) => this.handleAudioResponse(blob),
+      onBargeIn: (data) => this.handleBargeIn(data),
       onMessage: (message) => this.handleMessage(message),
       onError: (error) => this.handleError(error),
       onConnected: () => this.handleConnected(),
@@ -132,13 +135,25 @@ class VoiceConversationApp {
    * Start recording audio
    */
   private async startRecording(): Promise<void> {
-    // Don't start if already playing
-    if (this.audioManager.isPlayingAudio()) {
+    if (this.isRecording || this.isStartingRecording) {
       return;
     }
 
+    // Don't start if already playing
+    if (this.audioManager.isPlayingAudio()) {
+      this.audioManager.cancelPlayback();
+    }
+
+    const startGeneration = ++this.recordingGeneration;
+    this.isStartingRecording = true;
+
     try {
+      this.audioManager.cancelPlayback();
       await this.audioManager.startRecording();
+      if (startGeneration !== this.recordingGeneration) {
+        return;
+      }
+
       this.isRecording = true;
       this.uiState.setState('listening');
       this.uiState.addMessage('system', 'Microphone activated. Speak now...');
@@ -146,6 +161,8 @@ class VoiceConversationApp {
       this.handleError(error as Error);
       // Fall back to text mode
       this.switchToTextMode();
+    } finally {
+      this.isStartingRecording = false;
     }
   }
 
@@ -153,10 +170,14 @@ class VoiceConversationApp {
    * Stop recording audio
    */
   private stopRecording(): void {
-    if (!this.isRecording) return;
+    if (!this.isRecording && !this.isStartingRecording) {
+      return;
+    }
     
+    this.recordingGeneration++;
     this.audioManager.stopRecording();
     this.isRecording = false;
+    this.isStartingRecording = false;
     this.uiState.setState('idle');
   }
 
@@ -176,6 +197,7 @@ class VoiceConversationApp {
     const text = this.uiState.getInputValue().trim();
     if (!text) return;
 
+    this.audioManager.cancelPlayback();
     // Add user message to UI
     this.uiState.addMessage('user', text);
     
@@ -203,6 +225,7 @@ class VoiceConversationApp {
    * Handle utterance detected
    */
   private handleUtterance(data: any): void {
+    this.audioManager.cancelPlayback();
     const message = `Utterance detected: ${data.duration_seconds.toFixed(2)}s`;
     this.uiState.addMessage('system', message);
     this.uiState.setState('processing');
@@ -255,9 +278,28 @@ class VoiceConversationApp {
         this.uiState.setStatusMessage('Response ready');
         break;
       }
+      case 'cancelled': {
+        const message = data.message || 'Assistant response interrupted.';
+        this.uiState.setStatusMessage(message);
+        this.uiState.addMessage('system', message);
+        break;
+      }
       default:
         break;
     }
+  }
+
+  /**
+   * Handle barge-in notifications from server
+   */
+  private handleBargeIn(data: any): void {
+    this.audioManager.cancelPlayback();
+    const message = data.reason === 'text'
+      ? 'Interrupting to handle new text input.'
+      : 'Interrupting previous response for new speech.';
+    this.uiState.addMessage('system', message);
+    this.uiState.setStatusMessage('Processing new request...');
+    this.uiState.setState('processing');
   }
 
   /**

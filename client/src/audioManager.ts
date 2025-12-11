@@ -17,6 +17,7 @@ export class AudioManager {
   private audioQueue: Blob[] = [];
   private isPlaying = false;
   private playbackStateCallback: ((isPlaying: boolean) => void) | null = null;
+  private currentAudio: HTMLAudioElement | null = null;
 
   constructor(callbacks: AudioManagerCallbacks) {
     this.callbacks = callbacks;
@@ -112,15 +113,18 @@ export class AudioManager {
     const audioBlob = this.audioQueue.shift()!;
     const audioUrl = URL.createObjectURL(audioBlob);
     const audio = new Audio(audioUrl);
+    this.currentAudio = audio;
 
     audio.onended = () => {
       URL.revokeObjectURL(audioUrl);
+      this.currentAudio = null;
       this.playNext();
     };
 
     audio.onerror = () => {
       URL.revokeObjectURL(audioUrl);
       console.error('Audio playback error');
+      this.currentAudio = null;
       this.playNext();
     };
 
@@ -129,6 +133,7 @@ export class AudioManager {
     } catch (error) {
       console.error('Failed to play audio:', error);
       URL.revokeObjectURL(audioUrl);
+      this.currentAudio = null;
       this.playNext();
     }
   }
@@ -152,5 +157,16 @@ export class AudioManager {
    */
   clearQueue(): void {
     this.audioQueue = [];
+    if (this.currentAudio) {
+      this.currentAudio.pause();
+      this.currentAudio.currentTime = 0;
+      this.currentAudio = null;
+    }
+    this.isPlaying = false;
+    this.playbackStateCallback?.(false);
+  }
+
+  cancelPlayback(): void {
+    this.clearQueue();
   }
 }

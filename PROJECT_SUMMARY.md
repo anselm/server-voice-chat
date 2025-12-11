@@ -72,7 +72,7 @@ client/
 ├── vite.config.ts          # Vite configuration
 ├── tailwind.config.js      # Tailwind configuration
 ├── postcss.config.js       # PostCSS configuration
-├── .env.local              # Environment variables
+├── .env.local              # (generated) mirrored from repo root env
 ├── .gitignore              # Git ignore rules
 └── README.md               # Documentation
 
@@ -117,7 +117,7 @@ IDLE → Click Voice Button → LISTENING → Audio Stream → PROCESSING
 
 ## Configuration
 
-### Environment Variables (.env.local)
+### Environment Variables (repo root .env.local)
 ```env
 VITE_SERVER_URL=ws://localhost:8080
 ```
@@ -148,7 +148,7 @@ cd client
 npm install
 
 # Configure server URL (optional)
-# Edit .env.local
+# Edit the repo-root .env.local (copy from .env.local.example)
 
 # Start dev server
 npm run dev

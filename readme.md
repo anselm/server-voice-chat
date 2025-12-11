@@ -83,6 +83,12 @@ Then open http://localhost:8000 in your browser.
 
 After running `npm run build:client`, the Python server also serves the compiled client at http://localhost:8080/. Use this when you prefer a single-process deployment. The Vite dev server (`npm run client`) remains available for live-reload development.
 
+**One-liner (build + run server):**
+```bash
+npm run start:single
+```
+This compiles the client, ensures the server virtual environment exists, installs dependencies if needed, and launches `uvicorn` from the virtual environment so the Python process can serve the compiled SPA directly.
+
 ## How It Works
 
 ### Client → Server
@@ -121,6 +127,19 @@ The server streams multiple message types during a session:
   "text": "Hi! How can I help you today?"
 }
 {
+  "type": "llm_status",           // Assistant lifecycle updates (loading, thinking, complete, cancelled)
+  "session_id": "abc123",
+  "utterance_id": 4,
+  "status": "thinking",
+  "message": "Assistant is thinking..."
+}
+{
+  "type": "barge_in",             // Indicates previous responses were interrupted by new input
+  "session_id": "abc123",
+  "cancelled_utterance_ids": [4],
+  "reason": "new_utterance"
+}
+{
   "type": "text",                // Echoed typed messages
   "session_id": "abc123",
   "text": "Server received: ..."
@@ -141,15 +160,32 @@ The server streams multiple message types during a session:
 - Silero VAD-based utterance detection
 - Whisper speech-to-text for each detected utterance
 - LLM responses via vLLM on GPU or transformers fallback on CPU
+- Interrupt-aware processing that cancels prior responses when a new utterance begins
+- Barge-in notifications so the client can stop playback and surface interruption status
 - Echo handling for typed text messages
 - Centralised configuration via `server/config.py`
 
+## Docker
+
+Build and run everything as a container using the assets in `docker/`:
+
+```bash
+docker compose -f docker/docker-compose.yml up --build
+```
+
+Key notes:
+- The multi-stage `Dockerfile` first builds the Vite client, then installs the Python server into a slim runtime image.
+- The entrypoint automatically imports variables from the root `.env.local`, so you only define environment values in one place. The file is mounted read-only into the container by `docker/docker-compose.yml`.
+- Persistent model caches are stored in the named `huggingface-cache` volume to avoid re-downloading weights between runs.
+- Override any defaults by editing `.env.local` (for example, set `LLM_BACKEND=transformers` when running without a GPU).
+
 ## Configuration
 
-**Client (`.env.local`):**
+**Root (`.env.local`, copy from `.env.local.example`):**
 ```
 VITE_SERVER_URL=ws://localhost:8080
 ```
+This single file is sourced by helper scripts and Docker, then mirrored into `client/.env.local` automatically when needed, so you only manage configuration in one place.
 
 **Server (`config.py` via environment variables):**
 ```bash
@@ -157,6 +193,7 @@ export WHISPER_MODEL=base
 export LLM_MODEL_ID=TinyLlama/TinyLlama-1.1B-Chat-v1.0
 export LLM_CPU_MODEL_ID=TinyLlama/TinyLlama-1.1B-Chat-v1.0
 export LLM_BACKEND=auto # auto | vllm | transformers
+export BARGE_IN_ENABLED=true
 export HF_TOKEN=hf_xxx # Only required for gated Hugging Face models such as Meta-Llama-3.2
 ```
 

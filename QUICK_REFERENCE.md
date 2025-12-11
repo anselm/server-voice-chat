@@ -39,7 +39,7 @@ Open http://localhost:8000
 → `client/src/main.ts`
 
 **Server URL?**  
-→ `client/.env.local`
+→ `./.env.local` (copied to `client/.env.local` automatically)
 
 **Audio Settings?**  
 → `client/src/audioManager.ts` line 28
@@ -90,7 +90,7 @@ maxReconnectAttempts: 5   // Change retry limit
 
 **WebSocket won't connect?**
 - Verify server is running on port 8080
-- Check `.env.local` has correct URL
+- Check `./.env.local` has correct URL
 - Look for CORS errors in console
 
 **Audio choppy/distorted?**

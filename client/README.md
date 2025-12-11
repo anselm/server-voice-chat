@@ -45,10 +45,7 @@ The client is organized into small, modular TypeScript files:
    ```
 
 2. **Configure environment**:
-   Edit `.env.local` to set your server URL:
-   ```
-   VITE_SERVER_URL=ws://localhost:8080
-   ```
+   From the repository root, copy `.env.local.example` to `.env.local` and adjust values (e.g. `VITE_SERVER_URL=ws://localhost:8080`). The root helper scripts automatically mirror the file into `client/.env.local` when required.
 
 3. **Start development server**:
    ```bash
