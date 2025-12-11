@@ -1,0 +1,9 @@
+fastapi
+uvicorn[standard]
+torch
+torchaudio
+numpy
+websockets
+packaging
+openai-whisper
+vllm

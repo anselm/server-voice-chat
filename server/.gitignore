@@ -1,0 +1,22 @@
+# Python cache and build artifacts
+__pycache__/
+*.py[cod]
+*.so
+*.pyd
+*.egg-info/
+
+# Virtual environments
+venv/
+.venv/
+
+# Environment and secrets
+.env
+.env.*
+
+# Local data caches
+.cache/
+.huggingface/
+
+# OS metadata
+.DS_Store
+Thumbs.db

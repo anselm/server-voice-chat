@@ -1,0 +1,34 @@
+"""Server configuration values and environment overrides."""
+
+from __future__ import annotations
+
+import os
+
+# Audio processing
+SAMPLE_RATE = 16000
+FRAME_SIZE = 512
+PRE_ROLL_FRAMES = 4
+MIN_UTT_FRAMES = 40
+SILENCE_FRAMES_END = 12
+VAD_PROB_THRESHOLD = 0.6
+
+# Whisper configuration
+WHISPER_MODEL_ID = os.getenv("WHISPER_MODEL", "base")
+
+# LLM configuration
+LLM_MODEL_ID = os.getenv(
+    "LLM_MODEL_ID",
+    "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+)
+LLM_SYSTEM_PROMPT = os.getenv(
+    "LLM_SYSTEM_PROMPT",
+    "You are a helpful, friendly AI assistant. Provide clear, concise responses.",
+)
+LLM_TEMPERATURE = float(os.getenv("LLM_TEMPERATURE", "0.7"))
+LLM_TOP_P = float(os.getenv("LLM_TOP_P", "0.9"))
+LLM_MAX_TOKENS = int(os.getenv("LLM_MAX_TOKENS", "256"))
+LLM_MAX_MODEL_LEN = int(os.getenv("LLM_MAX_MODEL_LEN", "2048"))
+HF_TOKEN = os.getenv("HF_TOKEN")
+
+# Misc
+LOG_PREFIX = os.getenv("LOG_PREFIX", "[voice-server]")
