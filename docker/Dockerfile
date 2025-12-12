@@ -9,7 +9,7 @@ RUN npm ci
 COPY client/ .
 RUN npm run build
 
-FROM python:3.10-slim AS runtime
+FROM python:3.12-slim AS runtime
 WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1
 ENV PYTHONUNBUFFERED=1

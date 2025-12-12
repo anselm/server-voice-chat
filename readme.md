@@ -28,11 +28,18 @@ streaming-audio/
 
 ## Quick Start
 
+### Prerequisites
+
+- Python 3.12 available as `python3.12` (helper scripts fall back to `python3`, but Kokoro TTS currently supports <=3.12 only)
+- Node.js 18+
+
 ### 1. Install Dependencies
 
 **Server:**
 ```bash
 cd server
+python3.12 -m venv venv
+source venv/bin/activate
 pip install -r requirements.txt
 ```
 
@@ -162,6 +169,7 @@ The server streams multiple message types during a session:
 - LLM responses via vLLM on GPU or transformers fallback on CPU
 - Interrupt-aware processing that cancels prior responses when a new utterance begins
 - Barge-in notifications so the client can stop playback and surface interruption status
+ - Kokoro text-to-speech streaming of assistant replies when enabled, chunked by phrase for faster playback
 - Echo handling for typed text messages
 - Centralised configuration via `server/config.py`
 
@@ -178,14 +186,18 @@ Key notes:
 - The entrypoint automatically imports variables from the root `.env.local`, so you only define environment values in one place. The file is mounted read-only into the container by `docker/docker-compose.yml`.
 - Persistent model caches are stored in the named `huggingface-cache` volume to avoid re-downloading weights between runs.
 - Override any defaults by editing `.env.local` (for example, set `LLM_BACKEND=transformers` when running without a GPU).
+- Kokoro TTS presently requires Python 3.9-3.12; if you're on 3.13 the server will skip installing it and spoken responses will be disabled until you run under an earlier Python.
 
 ## Configuration
 
 **Root (`.env.local`, copy from `.env.local.example`):**
 ```
 VITE_SERVER_URL=ws://localhost:8080
+TTS_ENABLED=true
+# TTS_VOICE=af_bella
 ```
 This single file is sourced by helper scripts and Docker, then mirrored into `client/.env.local` automatically when needed, so you only manage configuration in one place.
+If you prefer to disable spoken responses, set `TTS_ENABLED=false` before launching the server.
 
 **Server (`config.py` via environment variables):**
 ```bash
@@ -198,6 +210,18 @@ export HF_TOKEN=hf_xxx # Only required for gated Hugging Face models such as Met
 ```
 
 See `server/config.py` for the full list of audio, VAD, Whisper, and LLM settings along with their defaults.
+
+## Maintenance
+
+```bash
+# Remove build artifacts, node modules, and Python virtual environments
+npm run clean
+```
+After cleaning, reinstall dependencies if needed:
+```bash
+npm run install:client
+npm run install:server
+```
 
 ## Development
 

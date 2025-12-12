@@ -8,3 +8,5 @@ packaging
 openai-whisper
 vllm
 transformers
+kokoro-tts
+kokoro[full]

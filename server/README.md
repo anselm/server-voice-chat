@@ -1,14 +1,13 @@
 # Voice Conversation Server
 
 FastAPI WebSocket backend for streaming voice conversations with Silero VAD, Whisper transcription, and vLLM-powered assistant replies.
-- **Interrupt handling** (“barge-in”) that cancels in-flight responses when the user speaks again
 - Configurable vLLM completions with TinyLlama as the default open model
 - Typed message echoing so text input receives immediate acknowledgements
 - Per-session state with automatic session identifiers and lightweight memory usage
 
 ## Requirements
 
-- Python 3.9+
+- Python 3.12 (earlier 3.9-3.11 work but Kokoro TTS requires ≤3.12; use 3.12 for full feature set)
 - Virtual environment (recommended)
 - PyTorch + Torchaudio (installed via `requirements.txt`)
 - Network access to download Whisper and Silero weights on first run
@@ -16,12 +15,13 @@ FastAPI WebSocket backend for streaming voice conversations with Silero VAD, Whi
 
 ## Setup
 
+# ensure python3.12 is installed (e.g. via pyenv, Homebrew, or system packages)
+
 ```bash
 cd server
-python3 -m venv venv
+python3.12 -m venv venv
 source venv/bin/activate  # macOS/Linux
 pip install -r requirements.txt
-export BARGE_IN_ENABLED=true
 ```
 
 From the project root you can run the helper script instead:
@@ -126,6 +126,8 @@ export HF_TOKEN="hf_xxx"
 export LLM_TEMPERATURE=0.7
 export LLM_TOP_P=0.9
 export LLM_MAX_TOKENS=256
+# Disable Kokoro speech synthesis if needed (enabled by default)
+# export TTS_ENABLED=false
 ```
 
 Audio/VAD parameters such as `FRAME_SIZE`, `VAD_PROB_THRESHOLD`, `MIN_UTT_FRAMES`, and `SILENCE_FRAMES_END` are also declared in `config.py` for easy tuning.

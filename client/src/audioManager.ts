@@ -18,6 +18,7 @@ export class AudioManager {
   private isPlaying = false;
   private playbackStateCallback: ((isPlaying: boolean) => void) | null = null;
   private currentAudio: HTMLAudioElement | null = null;
+  private playbackEnabled = true;
 
   constructor(callbacks: AudioManagerCallbacks) {
     this.callbacks = callbacks;
@@ -91,6 +92,9 @@ export class AudioManager {
    * Add audio blob to playback queue
    */
   queueAudio(audioBlob: Blob): void {
+    if (!this.playbackEnabled) {
+      return;
+    }
     this.audioQueue.push(audioBlob);
     if (!this.isPlaying) {
       this.playNext();
@@ -101,6 +105,12 @@ export class AudioManager {
    * Play next audio in queue
    */
   private async playNext(): Promise<void> {
+    if (!this.playbackEnabled) {
+      this.audioQueue = [];
+      this.isPlaying = false;
+      this.playbackStateCallback?.(false);
+      return;
+    }
     if (this.audioQueue.length === 0) {
       this.isPlaying = false;
       this.playbackStateCallback?.(false);
@@ -168,5 +178,41 @@ export class AudioManager {
 
   cancelPlayback(): void {
     this.clearQueue();
+  }
+
+  setPlaybackEnabled(enabled: boolean): void {
+    this.playbackEnabled = enabled;
+    if (!enabled) {
+      this.clearQueue();
+    }
+  }
+
+  isPlaybackEnabled(): boolean {
+    return this.playbackEnabled;
+  }
+
+  async playActivationTone(): Promise<void> {
+    try {
+      const toneContext = new AudioContext();
+      const oscillator = toneContext.createOscillator();
+      const gain = toneContext.createGain();
+      oscillator.type = 'sine';
+      oscillator.frequency.value = 880;
+      gain.gain.setValueAtTime(0.0001, toneContext.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.2, toneContext.currentTime + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.0001, toneContext.currentTime + 0.2);
+      oscillator.connect(gain).connect(toneContext.destination);
+      await toneContext.resume().catch(() => undefined);
+      oscillator.start();
+      oscillator.stop(toneContext.currentTime + 0.2);
+      await new Promise<void>((resolve) => {
+        oscillator.onended = () => {
+          toneContext.close().catch(() => undefined);
+          resolve();
+        };
+      });
+    } catch (error) {
+      console.warn('Activation tone failed', error);
+    }
   }
 }

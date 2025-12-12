@@ -29,6 +29,7 @@ export class UIState {
   private textButton: HTMLButtonElement | null = null;
   private sendButton: HTMLButtonElement | null = null;
   private statusText: HTMLElement | null = null;
+  private speakerButton: HTMLButtonElement | null = null;
 
   constructor() {
     this.bindElements();
@@ -45,6 +46,7 @@ export class UIState {
     this.textButton = document.getElementById('text-btn') as HTMLButtonElement;
     this.sendButton = document.getElementById('send-btn') as HTMLButtonElement;
     this.statusText = document.getElementById('status-text');
+    this.speakerButton = document.getElementById('speaker-btn') as HTMLButtonElement;
   }
 
   /**
@@ -213,6 +215,17 @@ export class UIState {
     this.customStatusText = message;
     if (this.statusText) {
       this.statusText.textContent = message;
+    }
+  }
+
+  setSpeakerEnabled(enabled: boolean): void {
+    if (!this.speakerButton) return;
+    this.speakerButton.classList.toggle('active', enabled);
+    this.speakerButton.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+    this.speakerButton.title = enabled ? 'Speaker on' : 'Speaker muted';
+    const label = this.speakerButton.querySelector('span');
+    if (label) {
+      label.textContent = enabled ? 'Speaker' : 'Muted';
     }
   }
 }

@@ -2,6 +2,8 @@
 
 ## 🚀 Quick Start
 
+> **Prerequisite:** Install Python 3.12 and make it available as `python3.12`. All helper scripts prefer this interpreter so Kokoro TTS can be installed.
+
 ```bash
 # Terminal 1 - Server
 cd server

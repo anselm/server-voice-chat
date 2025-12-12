@@ -15,7 +15,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from config import BARGE_IN_ENABLED, FRAME_SIZE, LOG_PREFIX, SAMPLE_RATE
+from config import BARGE_IN_ENABLED, FRAME_SIZE, LOG_PREFIX, SAMPLE_RATE, TTS_ENABLED
 from llm import (
     generate_llm_response,
     get_llm_backend,
@@ -26,6 +26,7 @@ from llm import (
 )
 from transcription import transcribe_audio
 from vad import UtteranceDetector
+from tts import synthesize_speech, warm_tts, is_tts_enabled
 
 logger = logging.getLogger("voice_server")
 if not logger.handlers:
@@ -86,6 +87,8 @@ for static_name in ROOT_STATIC_FILES:
 @app.on_event("startup")
 async def startup_event() -> None:
     asyncio.create_task(_warm_llm_background())
+    if TTS_ENABLED and is_tts_enabled():
+        asyncio.create_task(_warm_tts_background())
 
 sessions: Dict[str, UtteranceDetector] = {}
 session_utt_counters: Dict[str, int] = {}
@@ -93,6 +96,7 @@ session_tasks: Dict[str, Set[asyncio.Task]] = {}
 session_processing_tasks: Dict[str, Dict[asyncio.Task, int]] = {}
 session_generation_counters: Dict[str, int] = {}
 session_active_generations: Dict[str, int] = {}
+session_tts_enabled: Dict[str, bool] = {}
 
 
 def _remove_session_task(session_id: str, task: asyncio.Task) -> None:
@@ -102,6 +106,170 @@ def _remove_session_task(session_id: str, task: asyncio.Task) -> None:
     processing = session_processing_tasks.get(session_id)
     if processing is not None:
         processing.pop(task, None)
+
+
+def _split_tts_fragments(text: str) -> list[str]:
+    """Split LLM output into smaller phrases for incremental TTS."""
+    stripped = text.strip()
+    if not stripped:
+        return []
+
+    fragments: list[str] = []
+    buffer: list[str] = []
+    punctuation = {".", "?", "!", ";", ":", ","}
+
+    def flush_buffer() -> None:
+        if buffer:
+            chunk = "".join(buffer).strip()
+            buffer.clear()
+            if chunk:
+                fragments.append(chunk)
+
+    for char in stripped:
+        buffer.append(char)
+        if char in punctuation or char == "\n":
+            flush_buffer()
+
+    flush_buffer()
+
+    # If any fragment is overly long (e.g., no punctuation), split on spaces.
+    MAX_CHARS = 240
+    normalized: list[str] = []
+    for fragment in fragments:
+        if len(fragment) <= MAX_CHARS:
+            normalized.append(fragment)
+            continue
+        words = fragment.split()
+        current: list[str] = []
+        for word in words:
+            tentative = (" ".join(current + [word])).strip()
+            if len(tentative) > MAX_CHARS and current:
+                normalized.append(" ".join(current).strip())
+                current = [word]
+            else:
+                current.append(word)
+        if current:
+            normalized.append(" ".join(current).strip())
+
+    return normalized
+
+
+async def _deliver_assistant_response(
+    websocket: WebSocket,
+    session_id: str,
+    utterance_id: int,
+    text: str,
+    generation_id: int,
+    loop: asyncio.AbstractEventLoop | None = None,
+) -> None:
+    await websocket.send_json({
+        "type": "llm_response",
+        "session_id": session_id,
+        "utterance_id": utterance_id,
+        "text": text,
+    })
+
+    fragments = _split_tts_fragments(text)
+    total_fragments = len(fragments)
+    loop = loop or asyncio.get_running_loop()
+
+    if TTS_ENABLED and is_tts_enabled() and total_fragments:
+        for index, fragment in enumerate(fragments, start=1):
+            if generation_id != session_active_generations.get(session_id):
+                logger.info(
+                    "%s Session %s aborting TTS chunk %d/%d for utterance %d (stale generation)",
+                    LOG_PREFIX,
+                    session_id,
+                    index,
+                    total_fragments,
+                    utterance_id,
+                )
+                return
+
+            status_message = (
+                f"Generating spoken response ({index}/{total_fragments})..."
+                if total_fragments > 1
+                else "Generating spoken response..."
+            )
+            await websocket.send_json({
+                "type": "llm_status",
+                "session_id": session_id,
+                "utterance_id": utterance_id,
+                "status": "speaking",
+                "message": status_message,
+            })
+
+            truncated_fragment = fragment if len(fragment) <= 120 else fragment[:117] + "..."
+            logger.info(
+                "%s Session %s TTS chunk %d/%d for utterance %d (%d chars): %s",
+                LOG_PREFIX,
+                session_id,
+                index,
+                total_fragments,
+                utterance_id,
+                len(fragment),
+                truncated_fragment,
+            )
+
+            try:
+                audio_bytes, tts_sample_rate = await loop.run_in_executor(
+                    None,
+                    synthesize_speech,
+                    fragment,
+                )
+            except Exception as exc:
+                logger.exception(
+                    "%s Session %s Kokoro TTS failed for utterance %d chunk %d/%d: %s",
+                    LOG_PREFIX,
+                    session_id,
+                    utterance_id,
+                    index,
+                    total_fragments,
+                    exc,
+                )
+                await websocket.send_json({
+                    "type": "error",
+                    "session_id": session_id,
+                    "message": f"Text-to-speech failed: {exc}",
+                })
+                break
+
+            if generation_id != session_active_generations.get(session_id):
+                logger.info(
+                    "%s Session %s skipping streamed audio for utterance %d chunk %d/%d (stale generation)",
+                    LOG_PREFIX,
+                    session_id,
+                    utterance_id,
+                    index,
+                    total_fragments,
+                )
+                return
+
+            if audio_bytes:
+                await websocket.send_bytes(audio_bytes)
+                logger.info(
+                    "%s Session %s streamed TTS audio chunk %d/%d for utterance %d (sr=%d, bytes=%d)",
+                    LOG_PREFIX,
+                    session_id,
+                    index,
+                    total_fragments,
+                    utterance_id,
+                    tts_sample_rate,
+                    len(audio_bytes),
+                )
+
+    await websocket.send_json({
+        "type": "llm_status",
+        "session_id": session_id,
+        "utterance_id": utterance_id,
+        "status": "complete",
+    })
+    logger.info(
+        "%s Session %s LLM response delivered for utterance %d",
+        LOG_PREFIX,
+        session_id,
+        utterance_id,
+    )
 
 
 @app.get("/health")
@@ -125,9 +293,20 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
     session_processing_tasks.setdefault(session_id, {})
     session_generation_counters.setdefault(session_id, 0)
     session_active_generations.setdefault(session_id, 0)
+    session_tts_enabled[session_id] = bool(TTS_ENABLED and is_tts_enabled())
 
     await websocket.send_json({"type": "session", "session_id": session_id})
-    logger.info("%s Session %s handshake completed", LOG_PREFIX, session_id)
+    await websocket.send_json({
+           "type": "tts_status",
+           "session_id": session_id,
+           "enabled": session_tts_enabled.get(session_id, False),
+    })
+    logger.info(
+        "%s Session %s handshake completed (tts_enabled=%s)",
+        LOG_PREFIX,
+        session_id,
+        session_tts_enabled.get(session_id, False),
+    )
 
     if is_llm_ready():
         await websocket.send_json({
@@ -179,6 +358,46 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
                     if truncated_text and len(truncated_text) > 200:
                         truncated_text = truncated_text[:200] + "..."
                     logger.info("%s Session %s received text input: %s", LOG_PREFIX, session_id, truncated_text)
+
+                    original_text = data.get("text", "")
+                    stripped_text = original_text.strip()
+
+                    if stripped_text.lower().startswith("/say"):
+                        manual_response = stripped_text[4:].strip()
+                        if not manual_response:
+                            await websocket.send_json({
+                                "type": "system",
+                                "session_id": session_id,
+                                "message": "Nothing to say. Provide text after /say.",
+                            })
+                            continue
+
+                        session_utt_counters[session_id] += 1
+                        utt_id = session_utt_counters[session_id]
+                        generation_id = _register_generation(session_id)
+                        await _handle_barge_in(
+                            websocket,
+                            session_id,
+                            reason="manual_text",
+                            new_utterance_id=utt_id,
+                        )
+
+                        task = asyncio.create_task(
+                            _process_manual_text(
+                                websocket,
+                                session_id,
+                                utt_id,
+                                manual_response,
+                                generation_id,
+                            )
+                        )
+                        session_tasks[session_id].add(task)
+                        session_processing_tasks[session_id][task] = utt_id
+                        task.add_done_callback(
+                            lambda t, sid=session_id: _remove_session_task(sid, t)
+                        )
+                        continue
+
                     if BARGE_IN_ENABLED:
                         _register_generation(session_id)
                         await _handle_barge_in(
@@ -193,6 +412,32 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
                         "session_id": session_id,
                     })
                 continue
+
+                if data.get("type") == "command":
+                    command = (data.get("command") or "").lower()
+                    if command == "stop":
+                        generation_id = _register_generation(session_id)
+                        await _handle_barge_in(
+                            websocket,
+                            session_id,
+                            reason="manual_stop",
+                            new_utterance_id=None,
+                            force=True,
+                        )
+                        logger.info("%s Session %s received manual stop command", LOG_PREFIX, session_id)
+                        await websocket.send_json({
+                            "type": "system",
+                            "session_id": session_id,
+                            "message": "Assistant output stopped by user.",
+                        })
+                    else:
+                        logger.warning("%s Session %s received unknown command: %s", LOG_PREFIX, session_id, command)
+                        await websocket.send_json({
+                            "type": "system",
+                            "session_id": session_id,
+                            "message": f"Unknown command: {command}",
+                        })
+                    continue
 
             audio_payload = message.get("bytes")
             if not audio_payload:
@@ -280,7 +525,7 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
         session_processing_tasks.pop(session_id, None)
         session_generation_counters.pop(session_id, None)
         session_active_generations.pop(session_id, None)
-
+        session_tts_enabled.pop(session_id, None)
 
 async def _notify_llm_ready(websocket: WebSocket, session_id: str) -> None:
     try:
@@ -383,23 +628,13 @@ async def _process_utterance(
                 )
                 return
 
-            await websocket.send_json({
-                "type": "llm_response",
-                "session_id": session_id,
-                "utterance_id": utterance_id,
-                "text": llm_response,
-            })
-            await websocket.send_json({
-                "type": "llm_status",
-                "session_id": session_id,
-                "utterance_id": utterance_id,
-                "status": "complete",
-            })
-            logger.info(
-                "%s Session %s LLM response delivered for utterance %d",
-                LOG_PREFIX,
+            await _deliver_assistant_response(
+                websocket,
                 session_id,
                 utterance_id,
+                llm_response,
+                generation_id,
+                loop,
             )
 
     except asyncio.CancelledError:
@@ -425,6 +660,46 @@ async def _process_utterance(
         })
 
 
+async def _process_manual_text(
+    websocket: WebSocket,
+    session_id: str,
+    utterance_id: int,
+    response_text: str,
+    generation_id: int,
+) -> None:
+    loop = asyncio.get_running_loop()
+    try:
+        await _deliver_assistant_response(
+            websocket,
+            session_id,
+            utterance_id,
+            response_text,
+            generation_id,
+            loop,
+        )
+    except asyncio.CancelledError:
+        logger.info(
+            "%s Session %s manual response task cancelled for utterance %d",
+            LOG_PREFIX,
+            session_id,
+            utterance_id,
+        )
+        raise
+    except Exception as exc:
+        logger.exception(
+            "%s Session %s manual response error for utterance %d: %s",
+            LOG_PREFIX,
+            session_id,
+            utterance_id,
+            exc,
+        )
+        await websocket.send_json({
+            "type": "error",
+            "session_id": session_id,
+            "message": f"Manual response failed: {exc}",
+        })
+
+
 async def _warm_llm_background() -> None:
     loop = asyncio.get_running_loop()
     try:
@@ -433,6 +708,16 @@ async def _warm_llm_background() -> None:
         logger.info("%s LLM pre-warm complete", LOG_PREFIX)
     except Exception as exc:
         logger.exception("%s Failed to pre-warm LLM: %s", LOG_PREFIX, exc)
+
+
+async def _warm_tts_background() -> None:
+    loop = asyncio.get_running_loop()
+    try:
+        logger.info("%s Pre-warming Kokoro TTS", LOG_PREFIX)
+        await loop.run_in_executor(None, warm_tts)
+        logger.info("%s Kokoro TTS pre-warm complete", LOG_PREFIX)
+    except Exception as exc:
+        logger.exception("%s Failed to pre-warm Kokoro TTS: %s", LOG_PREFIX, exc)
 
 
 def _register_generation(session_id: str) -> int:
@@ -448,8 +733,9 @@ async def _handle_barge_in(
     *,
     reason: str,
     new_utterance_id: int | None = None,
+    force: bool = False,
 ) -> None:
-    if not BARGE_IN_ENABLED:
+    if not BARGE_IN_ENABLED and not force:
         return
 
     processing = session_processing_tasks.get(session_id)

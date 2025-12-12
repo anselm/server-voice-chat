@@ -6,6 +6,7 @@ import { AudioManager } from './audioManager';
 import { WebSocketClient } from './websocketClient';
 import { UIState } from './uiState';
 import { generateUUID } from './utils';
+import type { TTSStatusMessage } from './types';
 
 class VoiceConversationApp {
   private audioManager: AudioManager;
@@ -15,6 +16,8 @@ class VoiceConversationApp {
   private isRecording = false;
   private isStartingRecording = false;
   private recordingGeneration = 0;
+  private ttsEnabled = true;
+  private speakerEnabled = true;
 
   constructor() {
     // Generate unique session ID
@@ -28,6 +31,7 @@ class VoiceConversationApp {
       onAudioData: (data) => this.handleAudioData(data),
       onError: (error) => this.handleError(error),
     });
+    this.audioManager.setPlaybackEnabled(this.speakerEnabled);
 
     // Setup playback state callback
     this.audioManager.onPlaybackStateChange((isPlaying) => {
@@ -56,6 +60,7 @@ class VoiceConversationApp {
       onTranscription: (data) => this.handleTranscription(data),
       onLLMResponse: (data) => this.handleLLMResponse(data),
       onLLMStatus: (data) => this.handleLLMStatus(data),
+      onTTSStatus: (data) => this.handleTTSStatus(data as TTSStatusMessage),
       onAudioResponse: (blob) => this.handleAudioResponse(blob),
       onBargeIn: (data) => this.handleBargeIn(data),
       onMessage: (message) => this.handleMessage(message),
@@ -80,6 +85,7 @@ class VoiceConversationApp {
     
     // Add welcome message
     this.uiState.addMessage('system', 'Welcome! Choose text or voice mode to start.');
+    this.uiState.setSpeakerEnabled(this.speakerEnabled);
   }
 
   /**
@@ -93,6 +99,14 @@ class VoiceConversationApp {
     // Text mode button
     const textBtn = document.getElementById('text-btn');
     textBtn?.addEventListener('click', () => this.switchToTextMode());
+
+    const speakerBtn = document.getElementById('speaker-btn');
+    speakerBtn?.addEventListener('click', () => {
+      void this.toggleSpeaker();
+    });
+
+    const stopBtn = document.getElementById('stop-btn');
+    stopBtn?.addEventListener('click', () => this.stopInteraction());
 
     // Input form submission
     const form = document.getElementById('input-form');
@@ -267,6 +281,12 @@ class VoiceConversationApp {
         this.uiState.addMessage('system', message);
         break;
       }
+      case 'speaking': {
+        this.uiState.setState('processing');
+        const message = data.message || 'Generating spoken response...';
+        this.uiState.setStatusMessage(message);
+        break;
+      }
       case 'ready': {
         this.uiState.setState('idle');
         const message = data.message || 'Assistant is ready.';
@@ -290,6 +310,20 @@ class VoiceConversationApp {
   }
 
   /**
+   * Handle TTS status updates
+   */
+  private handleTTSStatus(data: TTSStatusMessage): void {
+    this.ttsEnabled = data.enabled;
+    const message = data.enabled
+    ? 'Voice playback is enabled.'
+    : 'Voice playback is currently disabled on the server.';
+    this.uiState.addMessage('system', message);
+    if (!data.enabled) {
+    this.uiState.setStatusMessage('Assistant will reply with text only.');
+    }
+  }
+
+  /**
    * Handle barge-in notifications from server
    */
   private handleBargeIn(data: any): void {
@@ -306,14 +340,23 @@ class VoiceConversationApp {
    * Handle audio response from server
    */
   private handleAudioResponse(audioBlob: Blob): void {
-    this.audioManager.queueAudio(audioBlob);
+    if(this.ttsEnabled && this.speakerEnabled) {
+        this.audioManager.queueAudio(audioBlob);
+    }
   }
 
   /**
    * Handle generic message from server
    */
   private handleMessage(message: any): void {
-    // Handle different message types
+    if (message.type === 'system') {
+      const body = message.message || message.text;
+      if (body) {
+        this.uiState.addMessage('system', body);
+      }
+      return;
+    }
+
     if (message.text) {
       this.uiState.addMessage('assistant', message.text);
       this.uiState.setState('idle');
@@ -344,6 +387,34 @@ class VoiceConversationApp {
   private handleError(error: Error): void {
     console.error('Error:', error);
     this.uiState.showError(error.message);
+    this.uiState.setState('idle');
+  }
+
+  private async toggleSpeaker(): Promise<void> {
+    this.speakerEnabled = !this.speakerEnabled;
+    this.audioManager.setPlaybackEnabled(this.speakerEnabled);
+    this.uiState.setSpeakerEnabled(this.speakerEnabled);
+
+    if (this.speakerEnabled) {
+      this.uiState.addMessage('system', 'Speaker enabled.');
+      try {
+        await this.audioManager.playActivationTone();
+      } catch (error) {
+        console.warn('Unable to play activation tone', error);
+      }
+    } else {
+      this.uiState.addMessage('system', 'Speaker muted.');
+    }
+  }
+
+  private stopInteraction(): void {
+    this.audioManager.cancelPlayback();
+    this.stopRecording();
+    if (this.wsClient.isConnected()) {
+      this.wsClient.sendStop();
+    }
+    this.uiState.addMessage('system', 'Stop requested.');
+    this.uiState.setStatusMessage('Stopped.');
     this.uiState.setState('idle');
   }
 }

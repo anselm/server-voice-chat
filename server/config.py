@@ -38,3 +38,7 @@ HF_TOKEN = os.getenv("HF_TOKEN")
 # Misc
 LOG_PREFIX = os.getenv("LOG_PREFIX", "[voice-server]")
 BARGE_IN_ENABLED = os.getenv("BARGE_IN_ENABLED", "true").lower() not in {"0", "false", "no"}
+TTS_ENABLED = os.getenv("TTS_ENABLED", "true").lower() not in {"0", "false", "no"}
+TTS_VOICE = os.getenv("TTS_VOICE", "af_bella")
+TTS_LANG = os.getenv("TTS_LANG", "en-us")
+TTS_SPEED = float(os.getenv("TTS_SPEED", "1.0"))

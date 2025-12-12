@@ -10,6 +10,7 @@ export type WebSocketCallbacks = {
   onTranscription: (data: any) => void;
   onLLMResponse: (data: any) => void;
   onLLMStatus: (data: any) => void;
+  onTTSStatus: (data: any) => void;
   onAudioResponse: (audioBlob: Blob) => void;
   onBargeIn: (data: any) => void;
   onMessage: (message: any) => void;
@@ -73,8 +74,11 @@ export class WebSocketClient {
     try {
       // Check if it's binary data (audio response)
       if (event.data instanceof Blob) {
-        console.log('[WS] Received audio response', { bytes: event.data.size });
-        this.callbacks.onAudioResponse(event.data);
+        const audioBlob = event.data.type
+          ? event.data
+          : new Blob([event.data], { type: 'audio/wav' });
+        console.log('[WS] Received audio response', { bytes: audioBlob.size });
+        this.callbacks.onAudioResponse(audioBlob);
         return;
       }
 
@@ -105,8 +109,16 @@ export class WebSocketClient {
           this.callbacks.onLLMStatus(message);
           break;
 
+        case 'tts_status':
+          this.callbacks.onTTSStatus(message);
+          break;
+
         case 'barge_in':
           this.callbacks.onBargeIn(message);
+          break;
+
+        case 'system':
+          this.callbacks.onMessage(message);
           break;
         
         default:
@@ -139,6 +151,18 @@ export class WebSocketClient {
         session_id: this.sessionId,
       };
       console.log('[WS] Sending text message', { ...payload });
+      this.ws.send(JSON.stringify(payload));
+    }
+  }
+
+  sendStop(): void {
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const payload = {
+        type: 'command',
+        command: 'stop',
+        session_id: this.sessionId,
+      };
+      console.log('[WS] Sending stop command');
       this.ws.send(JSON.stringify(payload));
     }
   }

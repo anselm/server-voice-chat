@@ -21,5 +21,7 @@ else
   echo "Environment file $ENV_FILE_PATH not found; proceeding without it"
 fi
 
+export TTS_ENABLED="${TTS_ENABLED:-true}"
+
 echo "Starting Voice Conversation Server on port ${PORT:-8080}"
 exec uvicorn server.app:app --host 0.0.0.0 --port "${PORT:-8080}"

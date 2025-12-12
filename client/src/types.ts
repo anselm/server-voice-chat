@@ -35,14 +35,27 @@ export interface LLMStatusMessage {
   type: 'llm_status';
   session_id: string;
   utterance_id: number;
-  status: 'loading' | 'thinking' | 'ready' | 'complete' | 'cancelled';
+  status: 'loading' | 'thinking' | 'speaking' | 'ready' | 'complete' | 'cancelled';
   message?: string;
+}
+
+export interface TTSStatusMessage {
+  type: 'tts_status';
+  session_id: string;
+  enabled: boolean;
 }
 
 export interface TextMessage {
   type: 'text';
   text: string;
   session_id: string;
+}
+
+export interface SystemMessage {
+  type: 'system';
+  session_id: string;
+  message?: string;
+  text?: string;
 }
 
 export interface BargeInMessage {
@@ -59,5 +72,7 @@ export type ServerMessage =
   | TranscriptionMessage
   | LLMResponseMessage
   | LLMStatusMessage
+  | TTSStatusMessage
   | BargeInMessage
-  | TextMessage;
+  | TextMessage
+  | SystemMessage;
