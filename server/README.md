@@ -22,6 +22,8 @@ cd server
 python3.12 -m venv venv
 source venv/bin/activate  # macOS/Linux
 pip install -r requirements.txt
+# Optional: include VibeVoice backend support
+WITH_VIBEVOICE=1 ./ensure_venv.sh
 ```
 
 From the project root you can run the helper script instead:
@@ -45,6 +47,8 @@ From the repository root you can also run:
 ```bash
 npm run server
 ```
+
+Both `npm run server` and `npm run start:single` automatically source `.env.local` from the repository root before launching so values such as `TTS_BACKEND=vibevoice` are picked up. When starting the server manually (e.g., `python server.py` or `uvicorn ...`), export any required variables yourself or `set -a; source .env.local; set +a` first.
 
 The service listens on `ws://0.0.0.0:8080/ws/audio` and exposes `http://0.0.0.0:8080/health` for readiness checks.
 
@@ -128,9 +132,70 @@ export LLM_TOP_P=0.9
 export LLM_MAX_TOKENS=256
 # Disable Kokoro speech synthesis if needed (enabled by default)
 # export TTS_ENABLED=false
+
+# TTS backend (piper | kokoro | vibevoice). piper is the default.
+export TTS_BACKEND=piper
+export TTS_VOICE=af_bella
+export TTS_LANG=en-us
+
+# VibeVoice controls (when TTS_BACKEND=vibevoice)
+export VIBEVOICE_MODEL_ID="microsoft/VibeVoice-Realtime-0.5B"
+export VIBEVOICE_VOICE=Emma
+export VIBEVOICE_VOICE_PRESET_DIR=".cache/vibevoice/voices"
+export VIBEVOICE_CFG_SCALE=1.5
+export VIBEVOICE_DDPM_STEPS=5
 ```
 
+### Switching TTS Backends
+
+Kokoro remains the default backend. To experiment with the VibeVoice streaming model:
+
+1. Install the optional dependency and voices (one-time):
+
+  ```bash
+  cd server
+  WITH_VIBEVOICE=1 ./ensure_venv.sh
+  # or manually
+  source venv/bin/activate
+  bash scripts/install_vibevoice.sh
+  python scripts/fetch_vibevoice_streaming_voices.py
+  ```
+
+  > VibeVoice upstream pins `transformers==4.51.3`, which conflicts with `vllm` (needs `>=4.56`). Our helper installs the repo with `pip --no-deps` and then reapplies the server's `transformers>=4.56,<5` pin. If you install manually, follow the same approach: `pip install --no-deps git+https://github.com/vibevoice-community/VibeVoice.git` and immediately `pip install "transformers>=4.56,<5"`.
+
+2. Point the server to the new backend before launch:
+
+  ```bash
+  export TTS_BACKEND=vibevoice
+  export VIBEVOICE_VOICE_PRESET_DIR=".cache/vibevoice/voices"  # matches the fetch script default
+  python server.py
+  ```
+
+`scripts/fetch_vibevoice_streaming_voices.py` downloads the latest streaming presets (`en-Emma_woman.pt`, etc.) and saves them with friendly filenames (e.g., `Emma.pt`) under `.cache/vibevoice/voices` (git-ignored). Provide a different `--dest` or set `VIBEVOICE_VOICE_PRESET_DIR` if you store them elsewhere.
+
 Audio/VAD parameters such as `FRAME_SIZE`, `VAD_PROB_THRESHOLD`, `MIN_UTT_FRAMES`, and `SILENCE_FRAMES_END` are also declared in `config.py` for easy tuning.
+
+### Installing Piper voices
+
+Piper is the default speech backend and requires a voice model + config pair (`.onnx` + `.onnx.json`). A helper script downloads the default `en_US-amy-medium` voice into the cache directory that the server already expects:
+
+```bash
+cd server
+source venv/bin/activate
+python scripts/fetch_piper_voice.py
+```
+
+Use `--remote-prefix` to match the nested Hugging Face path (e.g., `--remote-prefix de/de_DE/kerstin/low/de_DE-kerstin-low`) or `--model-path/--config-path` to pull different voices or save them elsewhere. Once the files exist, the server skips downloads and Piper warm-up succeeds without extra configuration.
+
+### Running tests
+
+The TTS tests invoke the real Piper and Kokoro pipelines (and VibeVoice when its optional assets are available). Piper voices are fetched automatically during `pytest` if the default cache files are missing, so the suite now fails if those downloads cannot complete. VibeVoice coverage is skipped unless `scripts/fetch_vibevoice_streaming_voices.py` has been executed beforehand. Execute the tests from the `server` directory:
+
+```bash
+cd server
+source venv/bin/activate
+pytest
+```
 
 ## Choosing an LLM
 

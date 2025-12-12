@@ -7,7 +7,7 @@ import json
 import logging
 import uuid
 from pathlib import Path
-from typing import Dict, Set
+from typing import Any, Dict, Set
 
 import numpy as np
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
@@ -15,7 +15,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from config import BARGE_IN_ENABLED, FRAME_SIZE, LOG_PREFIX, SAMPLE_RATE, TTS_ENABLED
+from config import (
+    BARGE_IN_ENABLED,
+    FRAME_SIZE,
+    LOG_PREFIX,
+    SAMPLE_RATE,
+    TTS_BACKEND,
+    TTS_ENABLED,
+    TTS_LANG,
+    TTS_SPEED,
+    TTS_VOICE,
+    VIBEVOICE_VOICE,
+)
 from llm import (
     generate_llm_response,
     get_llm_backend,
@@ -97,6 +108,40 @@ session_processing_tasks: Dict[str, Dict[asyncio.Task, int]] = {}
 session_generation_counters: Dict[str, int] = {}
 session_active_generations: Dict[str, int] = {}
 session_tts_enabled: Dict[str, bool] = {}
+
+
+def _build_server_state_payload(session_id: str) -> dict[str, Any]:
+    tts_info: dict[str, Any] = {
+        "enabled": session_tts_enabled.get(session_id, False),
+        "backend": TTS_BACKEND,
+    }
+    if TTS_BACKEND == "vibevoice":
+        tts_info.update({
+            "voice": VIBEVOICE_VOICE,
+        })
+    else:
+        tts_info.update({
+            "voice": TTS_VOICE,
+            "language": TTS_LANG,
+            "speed": TTS_SPEED,
+        })
+
+    llm_info = {
+        "backend": get_llm_backend(),
+        "model_id": get_llm_model_id(),
+        "ready": is_llm_ready(),
+    }
+
+    return {
+        "type": "server_state",
+        "session_id": session_id,
+        "tts": tts_info,
+        "llm": llm_info,
+        "audio": {
+            "sample_rate": SAMPLE_RATE,
+            "frame_size": FRAME_SIZE,
+        },
+    }
 
 
 def _remove_session_task(session_id: str, task: asyncio.Task) -> None:
@@ -301,6 +346,7 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
            "session_id": session_id,
            "enabled": session_tts_enabled.get(session_id, False),
     })
+    await websocket.send_json(_build_server_state_payload(session_id))
     logger.info(
         "%s Session %s handshake completed (tts_enabled=%s)",
         LOG_PREFIX,
@@ -712,12 +758,18 @@ async def _warm_llm_background() -> None:
 
 async def _warm_tts_background() -> None:
     loop = asyncio.get_running_loop()
+    backend_label = {
+        "piper": "Piper",
+        "vibevoice": "VibeVoice",
+    }.get(TTS_BACKEND, "Kokoro")
     try:
-        logger.info("%s Pre-warming Kokoro TTS", LOG_PREFIX)
+        logger.info("%s Pre-warming %s TTS", LOG_PREFIX, backend_label)
         await loop.run_in_executor(None, warm_tts)
-        logger.info("%s Kokoro TTS pre-warm complete", LOG_PREFIX)
+        logger.info("%s %s TTS pre-warm complete", LOG_PREFIX, backend_label)
+    except FileNotFoundError as exc:
+        logger.warning("%s Skipping %s TTS warm-up: %s", LOG_PREFIX, backend_label, exc)
     except Exception as exc:
-        logger.exception("%s Failed to pre-warm Kokoro TTS: %s", LOG_PREFIX, exc)
+        logger.exception("%s Failed to pre-warm %s TTS: %s", LOG_PREFIX, backend_label, exc)
 
 
 def _register_generation(session_id: str) -> int:

@@ -4,11 +4,12 @@
   "private": true,
   "scripts": {
     "client": "cd client && npm run dev",
-    "server": "bash -lc 'cd server && ./ensure_venv.sh && source venv/bin/activate && python server.py'",
+    "server": "bash -lc 'if [ -f .env.local ]; then set -a; . .env.local; set +a; fi; cd server && ./ensure_venv.sh && source venv/bin/activate && python server.py'",
     "install:client": "cd client && npm install",
     "install:server": "bash -lc 'cd server && ./ensure_venv.sh'",
     "build:client": "cd client && npm run build",
     "start:single": "bash -lc 'if [ -f .env.local ]; then set -a; . .env.local; set +a; cp .env.local client/.env.local; fi; cd server && ./ensure_venv.sh && source venv/bin/activate && cd ../client && npm run build && cd ../server && python server.py'",
+    "all": "npm run start:single",
     "docker:build": "docker build -f docker/Dockerfile -t streaming-audio:local .",
     "docker:up": "docker compose -f docker/docker-compose.yml up --build",
     "docker:down": "docker compose -f docker/docker-compose.yml down",

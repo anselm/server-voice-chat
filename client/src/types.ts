@@ -45,6 +45,27 @@ export interface TTSStatusMessage {
   enabled: boolean;
 }
 
+export interface ServerStateMessage {
+  type: 'server_state';
+  session_id: string;
+  tts?: {
+    enabled?: boolean;
+    backend?: string;
+    voice?: string;
+    language?: string;
+    speed?: number;
+  };
+  llm?: {
+    backend?: string;
+    model_id?: string;
+    ready?: boolean;
+  };
+  audio?: {
+    sample_rate?: number;
+    frame_size?: number;
+  };
+}
+
 export interface TextMessage {
   type: 'text';
   text: string;
@@ -73,6 +94,7 @@ export type ServerMessage =
   | LLMResponseMessage
   | LLMStatusMessage
   | TTSStatusMessage
+  | ServerStateMessage
   | BargeInMessage
   | TextMessage
   | SystemMessage;

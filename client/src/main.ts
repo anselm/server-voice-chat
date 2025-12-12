@@ -6,7 +6,7 @@ import { AudioManager } from './audioManager';
 import { WebSocketClient } from './websocketClient';
 import { UIState } from './uiState';
 import { generateUUID } from './utils';
-import type { TTSStatusMessage } from './types';
+import type { ServerStateMessage, TTSStatusMessage } from './types';
 
 class VoiceConversationApp {
   private audioManager: AudioManager;
@@ -18,6 +18,8 @@ class VoiceConversationApp {
   private recordingGeneration = 0;
   private ttsEnabled = true;
   private speakerEnabled = true;
+  private lastVoiceSummary?: string;
+  private lastLLMSummary?: string;
 
   constructor() {
     // Generate unique session ID
@@ -61,6 +63,7 @@ class VoiceConversationApp {
       onLLMResponse: (data) => this.handleLLMResponse(data),
       onLLMStatus: (data) => this.handleLLMStatus(data),
       onTTSStatus: (data) => this.handleTTSStatus(data as TTSStatusMessage),
+      onServerState: (data) => this.handleServerState(data as ServerStateMessage),
       onAudioResponse: (blob) => this.handleAudioResponse(blob),
       onBargeIn: (data) => this.handleBargeIn(data),
       onMessage: (message) => this.handleMessage(message),
@@ -330,6 +333,40 @@ class VoiceConversationApp {
     this.uiState.addMessage('system', message);
     if (!data.enabled) {
     this.uiState.setStatusMessage('Assistant will reply with text only.');
+    }
+  }
+
+  /**
+   * Handle server state snapshot (e.g., voice/LLM configuration)
+   */
+  private handleServerState(data: ServerStateMessage): void {
+    if (data.tts) {
+      if (typeof data.tts.enabled === 'boolean') {
+        this.ttsEnabled = data.tts.enabled;
+      }
+
+      const backend = data.tts.backend ?? 'unknown backend';
+      const voice = data.tts.voice ?? 'default voice';
+      const langSuffix = data.tts.language ? ` (${data.tts.language})` : '';
+      const voiceSummary = `Server voice: ${voice}${langSuffix} via ${backend}`;
+
+      if (voiceSummary !== this.lastVoiceSummary) {
+        this.lastVoiceSummary = voiceSummary;
+        this.uiState.addMessage('system', voiceSummary);
+      }
+    }
+
+    if (data.llm) {
+      const backend = data.llm.backend ?? 'unknown backend';
+      const readiness = data.llm.ready ? 'ready' : 'initializing';
+      const llmSummary = data.llm.model_id
+        ? `Assistant model: ${data.llm.model_id} (${backend}, ${readiness})`
+        : `Assistant backend: ${backend} (${readiness})`;
+
+      if (llmSummary !== this.lastLLMSummary) {
+        this.lastLLMSummary = llmSummary;
+        this.uiState.addMessage('system', llmSummary);
+      }
     }
   }
 

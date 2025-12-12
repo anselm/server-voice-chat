@@ -11,6 +11,7 @@ export type WebSocketCallbacks = {
   onLLMResponse: (data: any) => void;
   onLLMStatus: (data: any) => void;
   onTTSStatus: (data: any) => void;
+  onServerState?: (data: any) => void;
   onAudioResponse: (audioBlob: Blob) => void;
   onBargeIn: (data: any) => void;
   onMessage: (message: any) => void;
@@ -111,6 +112,10 @@ export class WebSocketClient {
 
         case 'tts_status':
           this.callbacks.onTTSStatus(message);
+          break;
+
+        case 'server_state':
+          this.callbacks.onServerState?.(message);
           break;
 
         case 'barge_in':

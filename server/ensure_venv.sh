@@ -51,3 +51,11 @@ elif [ "$status" -ne 0 ]; then
 fi
 
 deactivate
+
+if [ "${WITH_VIBEVOICE:-0}" != "0" ]; then
+  echo "[ensure_venv] WITH_VIBEVOICE enabled - installing optional dependencies"
+  bash "$SCRIPT_DIR/scripts/install_vibevoice.sh"
+  source venv/bin/activate
+  python "$SCRIPT_DIR/scripts/fetch_vibevoice_streaming_voices.py"
+  deactivate
+fi
