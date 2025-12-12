@@ -8,6 +8,7 @@ const SILENCE_KEEPALIVE_MS = 1200;
 export type AudioManagerCallbacks = {
   onAudioData: (data: ArrayBuffer) => void;
   onError: (error: Error) => void;
+  onStreamAvailable?: (stream: MediaStream | null) => void;
 };
 
 export class AudioManager {
@@ -23,6 +24,8 @@ export class AudioManager {
   private playbackStateCallback: ((isPlaying: boolean) => void) | null = null;
   private currentAudio: HTMLAudioElement | null = null;
   private playbackEnabled = true;
+  private remoteAudioElement: HTMLAudioElement | null = null;
+  private isRemotePlaying = false;
 
   constructor(callbacks: AudioManagerCallbacks) {
     this.callbacks = callbacks;
@@ -41,6 +44,8 @@ export class AudioManager {
           sampleRate: 16000,
         }
       });
+
+      this.callbacks.onStreamAvailable?.(this.mediaStream);
 
       this.audioContext = new AudioContext({ sampleRate: 16000 });
       const source = this.audioContext.createMediaStreamSource(this.mediaStream);
@@ -105,6 +110,7 @@ export class AudioManager {
     }
 
     this.lastAudioPacketTime = 0;
+    this.callbacks.onStreamAvailable?.(null);
   }
 
   /**
@@ -178,7 +184,7 @@ export class AudioManager {
    * Check if currently playing audio
    */
   isPlayingAudio(): boolean {
-    return this.isPlaying;
+    return this.isPlaying || this.isRemotePlaying;
   }
 
   /**
@@ -195,6 +201,24 @@ export class AudioManager {
     this.playbackStateCallback?.(false);
   }
 
+  setRemoteStream(stream: MediaStream | null): void {
+    if (!stream) {
+      this.stopRemoteAudioElement();
+      this.isRemotePlaying = false;
+      this.playbackStateCallback?.(this.isPlaying);
+      return;
+    }
+
+    const audioEl = this.ensureRemoteAudioElement();
+    audioEl.srcObject = stream;
+    audioEl.muted = !this.playbackEnabled;
+    if (this.playbackEnabled) {
+      void audioEl.play().catch((error) => {
+        console.warn('Remote audio playback blocked', error);
+      });
+    }
+  }
+
   cancelPlayback(): void {
     this.clearQueue();
   }
@@ -203,6 +227,13 @@ export class AudioManager {
     this.playbackEnabled = enabled;
     if (!enabled) {
       this.clearQueue();
+      if (this.remoteAudioElement) {
+        this.remoteAudioElement.muted = true;
+      }
+    }
+    if (enabled && this.remoteAudioElement) {
+      this.remoteAudioElement.muted = false;
+      void this.remoteAudioElement.play().catch(() => undefined);
     }
   }
 
@@ -232,6 +263,40 @@ export class AudioManager {
       });
     } catch (error) {
       console.warn('Activation tone failed', error);
+    }
+  }
+
+  private ensureRemoteAudioElement(): HTMLAudioElement {
+    if (!this.remoteAudioElement) {
+      const audio = new Audio();
+      audio.autoplay = false;
+      audio.setAttribute('playsinline', 'true');
+      audio.preload = 'auto';
+      audio.onplaying = () => {
+        this.isRemotePlaying = true;
+        this.playbackStateCallback?.(true);
+      };
+      const handlePause = () => {
+        if (!audio.paused && !audio.ended) {
+          return;
+        }
+        this.isRemotePlaying = false;
+        if (!this.isPlaying) {
+          this.playbackStateCallback?.(false);
+        }
+      };
+      audio.onpause = handlePause;
+      audio.onended = handlePause;
+      this.remoteAudioElement = audio;
+    }
+    return this.remoteAudioElement;
+  }
+
+  private stopRemoteAudioElement(): void {
+    if (this.remoteAudioElement) {
+      this.remoteAudioElement.pause();
+      this.remoteAudioElement.srcObject = null;
+      this.remoteAudioElement = null;
     }
   }
 }

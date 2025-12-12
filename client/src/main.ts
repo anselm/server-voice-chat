@@ -3,6 +3,7 @@
  */
 
 import { AudioManager } from './audioManager';
+import { WebRTCClient } from './webrtcClient';
 import { WebSocketClient } from './websocketClient';
 import { UIState } from './uiState';
 import { generateUUID } from './utils';
@@ -11,8 +12,10 @@ import type { ServerStateMessage, TTSStatusMessage } from './types';
 class VoiceConversationApp {
   private audioManager: AudioManager;
   private wsClient: WebSocketClient;
+  private webrtcClient: WebRTCClient | null = null;
   private uiState: UIState;
   private sessionId: string;
+  private serverUrl: string;
   private isRecording = false;
   private isStartingRecording = false;
   private recordingGeneration = 0;
@@ -20,10 +23,21 @@ class VoiceConversationApp {
   private speakerEnabled = true;
   private lastVoiceSummary?: string;
   private lastLLMSummary?: string;
+  private audioTransportPreference: 'websocket' | 'webrtc' | 'auto';
+  private activeAudioTransport: 'websocket' | 'webrtc' = 'websocket';
+  private latestAudioConfig?: ServerStateMessage['audio'];
+  private pendingMediaStream: MediaStream | null = null;
 
   constructor() {
     // Generate unique session ID
     this.sessionId = generateUUID();
+
+    const pref = (import.meta.env.VITE_AUDIO_TRANSPORT || 'websocket').toLowerCase();
+    this.audioTransportPreference = pref === 'webrtc'
+      ? 'webrtc'
+      : pref === 'auto'
+        ? 'auto'
+        : 'websocket';
     
     // Initialize UI state
     this.uiState = new UIState();
@@ -32,6 +46,7 @@ class VoiceConversationApp {
     this.audioManager = new AudioManager({
       onAudioData: (data) => this.handleAudioData(data),
       onError: (error) => this.handleError(error),
+      onStreamAvailable: (stream) => this.handleLocalStreamAvailable(stream),
     });
     this.audioManager.setPlaybackEnabled(this.speakerEnabled);
 
@@ -53,7 +68,14 @@ class VoiceConversationApp {
     });
 
     // Get server URL from environment
-    const serverUrl = import.meta.env.VITE_SERVER_URL || 'ws://localhost:8080';
+    this.serverUrl = import.meta.env.VITE_SERVER_URL || 'ws://localhost:8080';
+    const serverUrl = this.serverUrl;
+
+    this.webrtcClient = new WebRTCClient(serverUrl, {
+      onRemoteStream: (stream) => this.audioManager.setRemoteStream(stream),
+      onStatus: (status, info) => this.handleWebRTCStatus(status, info),
+      onError: (error) => this.handleWebRTCError(error),
+    });
     
     // Initialize WebSocket client
     this.wsClient = new WebSocketClient(serverUrl, this.sessionId, {
@@ -212,6 +234,9 @@ class VoiceConversationApp {
    * Handle audio data from microphone
    */
   private handleAudioData(data: ArrayBuffer): void {
+    if (this.activeAudioTransport !== 'websocket') {
+      return;
+    }
     if (this.wsClient.isConnected() && this.isRecording) {
       this.wsClient.sendAudio(data);
     }
@@ -368,6 +393,90 @@ class VoiceConversationApp {
         this.uiState.addMessage('system', llmSummary);
       }
     }
+
+    if (data.audio) {
+      this.latestAudioConfig = data.audio;
+      if (data.audio.active_transport === 'webrtc' && this.activeAudioTransport !== 'webrtc') {
+        this.activeAudioTransport = 'webrtc';
+      }
+      void this.tryEstablishWebRTC();
+    }
+  }
+
+  private handleLocalStreamAvailable(stream: MediaStream | null): void {
+    this.pendingMediaStream = stream;
+    this.webrtcClient?.setLocalStream(stream);
+    if (stream) {
+      void this.tryEstablishWebRTC();
+    }
+  }
+
+  private shouldAttemptWebRTC(): boolean {
+    if (!this.webrtcClient) {
+      return false;
+    }
+    if (this.audioTransportPreference === 'webrtc') {
+      return true;
+    }
+    if (this.audioTransportPreference === 'auto') {
+      return Boolean(this.latestAudioConfig?.webrtc?.available);
+    }
+    return false;
+  }
+
+  private async tryEstablishWebRTC(): Promise<void> {
+    if (!this.shouldAttemptWebRTC()) {
+      return;
+    }
+    if (!this.pendingMediaStream || !this.webrtcClient) {
+      return;
+    }
+    if (!this.latestAudioConfig?.webrtc?.available) {
+      return;
+    }
+    if (this.webrtcClient.isConnected() || this.webrtcClient.isConnecting()) {
+      return;
+    }
+    this.webrtcClient.setIceServers(this.latestAudioConfig.webrtc?.ice_servers || []);
+    try {
+      const connected = await this.webrtcClient.connect(this.sessionId);
+      if (connected) {
+        this.activeAudioTransport = 'webrtc';
+      }
+    } catch (error) {
+      this.handleWebRTCError(error as Error);
+    }
+  }
+
+  private handleWebRTCStatus(status: 'connecting' | 'connected' | 'failed' | 'disconnected', info?: string): void {
+    switch (status) {
+      case 'connecting':
+        this.uiState.addMessage('system', 'Negotiating WebRTC audio path...');
+        break;
+      case 'connected':
+        this.activeAudioTransport = 'webrtc';
+        this.uiState.addMessage('system', 'WebRTC audio path established.');
+        break;
+      case 'failed':
+        this.activeAudioTransport = 'websocket';
+        if (info) {
+          this.uiState.addMessage('system', `WebRTC negotiation failed: ${info}`);
+        } else {
+          this.uiState.addMessage('system', 'WebRTC negotiation failed. Falling back to WebSocket audio.');
+        }
+        break;
+      case 'disconnected':
+        this.activeAudioTransport = 'websocket';
+        this.uiState.addMessage('system', 'WebRTC connection closed. Using WebSocket audio.');
+        break;
+      default:
+        break;
+    }
+  }
+
+  private handleWebRTCError(error: Error): void {
+    console.warn('WebRTC error', error);
+    this.uiState.addMessage('system', `WebRTC error: ${error.message}`);
   }
 
   /**
@@ -426,6 +535,9 @@ class VoiceConversationApp {
   private handleDisconnected(): void {
     this.uiState.setConnected(false);
     this.stopRecording();
+    void this.webrtcClient?.disconnect();
+    this.audioManager.setRemoteStream(null);
+    this.activeAudioTransport = 'websocket';
   }
 
   /**

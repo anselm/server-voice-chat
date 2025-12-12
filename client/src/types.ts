@@ -63,6 +63,13 @@ export interface ServerStateMessage {
   audio?: {
     sample_rate?: number;
     frame_size?: number;
+    transport_mode?: 'websocket' | 'webrtc' | 'dual';
+    active_transport?: 'websocket' | 'webrtc';
+    webrtc?: {
+      available?: boolean;
+      ice_servers?: string[];
+      output_sample_rate?: number;
+    };
   };
 }
 

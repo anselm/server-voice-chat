@@ -193,10 +193,11 @@ Key notes:
 **Root (`.env.local`, copy from `.env.local.example`):**
 ```
 VITE_SERVER_URL=ws://localhost:8080
+VITE_AUDIO_TRANSPORT=websocket # websocket | webrtc | auto
 TTS_ENABLED=true
 # TTS_VOICE=af_bella
 ```
-This single file is sourced by helper scripts and Docker, then mirrored into `client/.env.local` automatically when needed, so you only manage configuration in one place.
+This single file is sourced by helper scripts and Docker, then mirrored into `client/.env.local` automatically when needed, so you only manage configuration in one place. Set `VITE_AUDIO_TRANSPORT=webrtc` once the server-side WebRTC transport is enabled to let the browser negotiate a PeerConnection for microphone input/output; otherwise it defaults to the legacy WebSocket PCM stream.
 If you prefer to disable spoken responses, set `TTS_ENABLED=false` before launching the server.
 
 **Server (`config.py` via environment variables):**

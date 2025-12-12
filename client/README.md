@@ -90,6 +90,16 @@ npm run preview
 - **Auto-reconnect**: Exponential backoff up to 5 attempts
 - **Silence Suppression**: RMS-based energy check skips near-silent microphone chunks (while sending brief keepalives every ~1.2s) to avoid wasting bandwidth on quiet periods
 
+### Audio Transport Modes
+
+Set `VITE_AUDIO_TRANSPORT` in `.env.local` to choose how the browser streams microphone audio:
+
+- `websocket` *(default)* – current behavior; audio is captured via `AudioContext`, compressed to PCM16, and streamed over the control WebSocket.
+- `webrtc` – once the server advertises WebRTC availability, the client negotiates a PeerConnection for audio in/out, unlocking browser-native echo cancellation and Opus compression. Control messages still flow over WebSocket.
+- `auto` – attempt WebRTC when the server exposes ICE servers, otherwise fall back to WebSocket.
+
+The app automatically falls back to the legacy WebSocket path if WebRTC negotiation fails.
+
 ## Browser Compatibility
 
 Requires modern browsers with support for:
