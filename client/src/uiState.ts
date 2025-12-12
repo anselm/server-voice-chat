@@ -26,13 +26,13 @@ export class UIState {
   private messagesContainer: HTMLElement | null = null;
   private inputField: HTMLInputElement | null = null;
   private voiceButton: HTMLButtonElement | null = null;
-  private textButton: HTMLButtonElement | null = null;
   private sendButton: HTMLButtonElement | null = null;
   private statusText: HTMLElement | null = null;
   private speakerButton: HTMLButtonElement | null = null;
 
   constructor() {
     this.bindElements();
+    this.updateInputMode();
   }
 
   /**
@@ -43,7 +43,6 @@ export class UIState {
     this.messagesContainer = document.getElementById('messages');
     this.inputField = document.getElementById('input-field') as HTMLInputElement;
     this.voiceButton = document.getElementById('voice-btn') as HTMLButtonElement;
-    this.textButton = document.getElementById('text-btn') as HTMLButtonElement;
     this.sendButton = document.getElementById('send-btn') as HTMLButtonElement;
     this.statusText = document.getElementById('status-text');
     this.speakerButton = document.getElementById('speaker-btn') as HTMLButtonElement;
@@ -113,21 +112,18 @@ export class UIState {
    * Update input mode UI
    */
   private updateInputMode(): void {
-    if (!this.voiceButton || !this.textButton || !this.inputField || !this.sendButton) return;
+    if (!this.voiceButton || !this.inputField || !this.sendButton) return;
 
-    if (this.inputMode === 'voice') {
-      this.voiceButton.classList.add('active');
-      this.textButton.classList.remove('active');
-      this.inputField.disabled = true;
-      this.sendButton.disabled = true;
-      this.inputField.placeholder = 'Voice mode active';
-    } else {
-      this.voiceButton.classList.remove('active');
-      this.textButton.classList.add('active');
-      this.inputField.disabled = false;
-      this.sendButton.disabled = false;
-      this.inputField.placeholder = 'Type your message...';
-    }
+    const voiceActive = this.inputMode === 'voice';
+    this.voiceButton.classList.toggle('active', voiceActive);
+    this.voiceButton.setAttribute('aria-pressed', voiceActive ? 'true' : 'false');
+
+    // Keep text input available in both modes
+    this.inputField.disabled = false;
+    this.sendButton.disabled = false;
+    this.inputField.placeholder = voiceActive
+      ? 'Voice on - type to interrupt...'
+      : 'Type your message...';
   }
 
   /**

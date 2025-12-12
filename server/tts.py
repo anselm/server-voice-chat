@@ -83,6 +83,19 @@ _tts_pipeline: KPipeline | None = None  # type: ignore[valid-type]
 _tts_model: KModel | None = None  # type: ignore[valid-type]
 
 
+def _reset_tts_state() -> None:
+    """Force Kokoro objects to be rebuilt on next access."""
+    global _tts_pipeline, _tts_model
+    with _tts_lock:
+        _tts_pipeline = None
+        _tts_model = None
+
+
+def _is_meta_device_error(exc: BaseException) -> bool:
+    message = str(exc).lower()
+    return "device meta" in message and "expected device cpu" in message
+
+
 def _normalize_lang(lang: str) -> str:
     normalized = (lang or "en-us").strip().lower().replace(" ", "").replace("_", "-")
     return LANG_ALIASES.get(normalized, normalized or "en-us")
@@ -212,19 +225,45 @@ def _safe_pipeline_call(
     if not cleaned_text:
         return []
 
+    def _run_fragment(
+        current_pipeline: KPipeline,
+        fragment: str,
+    ) -> tuple[list, KPipeline]:
+        meta_rebuilt = False
+        while True:
+            try:
+                fragment_results = list(
+                    current_pipeline(
+                        fragment,
+                        voice=TTS_VOICE,
+                        speed=TTS_SPEED,
+                        split_pattern=split_pattern,
+                    )
+                )
+                return fragment_results, current_pipeline
+            except RuntimeError as runtime_exc:
+                if _is_meta_device_error(runtime_exc) and not meta_rebuilt:
+                    logger.warning(
+                        "%s Kokoro pipeline encountered meta-device weights; rebuilding on CPU",
+                        LOG_PREFIX,
+                    )
+                    _reset_tts_state()
+                    current_pipeline = _load_pipeline()
+                    meta_rebuilt = True
+                    continue
+                raise
+
     try:
-        primary_results = list(
-            pipeline(
-                cleaned_text,
-                voice=TTS_VOICE,
-                speed=TTS_SPEED,
-                split_pattern=split_pattern,
-            )
-        )
+        primary_results, pipeline = _run_fragment(pipeline, cleaned_text)
         return primary_results
-    except (IndexError, RuntimeError) as primary_exc:
+    except IndexError as primary_exc:
         error_message = str(primary_exc)
-        is_index_error = isinstance(primary_exc, IndexError) or "index out of range" in error_message
+        is_index_error = True
+    except RuntimeError as primary_exc:
+        if _is_meta_device_error(primary_exc):
+            raise
+        error_message = str(primary_exc)
+        is_index_error = "index out of range" in error_message
         if not is_index_error:
             raise
 
@@ -245,14 +284,8 @@ def _safe_pipeline_call(
         aggregated_results = []
         for sentence in sentences:
             try:
-                aggregated_results.extend(
-                    pipeline(
-                        sentence,
-                        voice=TTS_VOICE,
-                        speed=TTS_SPEED,
-                        split_pattern=split_pattern,
-                    )
-                )
+                sentence_results, pipeline = _run_fragment(pipeline, sentence)
+                aggregated_results.extend(sentence_results)
             except Exception as inner_exc:
                 logger.warning(
                     "%s Kokoro sub-fragment failed after retry (len=%d chars): %s",

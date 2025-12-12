@@ -84,7 +84,7 @@ class VoiceConversationApp {
     this.setupEventListeners();
     
     // Add welcome message
-    this.uiState.addMessage('system', 'Welcome! Choose text or voice mode to start.');
+    this.uiState.addMessage('system', 'Welcome! Tap voice to speak or just start typing.');
     this.uiState.setSpeakerEnabled(this.speakerEnabled);
   }
 
@@ -92,13 +92,11 @@ class VoiceConversationApp {
    * Setup DOM event listeners
    */
   private setupEventListeners(): void {
-    // Voice mode button
+    // Voice mode toggle
     const voiceBtn = document.getElementById('voice-btn');
-    voiceBtn?.addEventListener('click', () => this.switchToVoiceMode());
-
-    // Text mode button
-    const textBtn = document.getElementById('text-btn');
-    textBtn?.addEventListener('click', () => this.switchToTextMode());
+    voiceBtn?.addEventListener('click', () => {
+      void this.toggleVoiceMode();
+    });
 
     const speakerBtn = document.getElementById('speaker-btn');
     speakerBtn?.addEventListener('click', () => {
@@ -128,9 +126,21 @@ class VoiceConversationApp {
   /**
    * Switch to voice mode
    */
+  private async toggleVoiceMode(): Promise<void> {
+    if (this.uiState.getInputMode() === 'voice') {
+      this.switchToTextMode();
+      return;
+    }
+
+    await this.switchToVoiceMode();
+  }
+
+  /**
+   * Switch to voice mode
+   */
   private async switchToVoiceMode(): Promise<void> {
     if (this.uiState.getInputMode() === 'voice') return;
-    
+
     this.uiState.setInputMode('voice');
     await this.startRecording();
   }
@@ -140,7 +150,7 @@ class VoiceConversationApp {
    */
   private switchToTextMode(): void {
     if (this.uiState.getInputMode() === 'text') return;
-    
+
     this.uiState.setInputMode('text');
     this.stopRecording();
   }
@@ -409,7 +419,7 @@ class VoiceConversationApp {
 
   private stopInteraction(): void {
     this.audioManager.cancelPlayback();
-    this.stopRecording();
+    this.switchToTextMode();
     if (this.wsClient.isConnected()) {
       this.wsClient.sendStop();
     }
