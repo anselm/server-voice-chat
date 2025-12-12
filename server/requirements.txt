@@ -12,3 +12,5 @@ kokoro-tts
 kokoro[full]
 piper-tts
 pytest
+aiortc
+av

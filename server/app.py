@@ -10,12 +10,15 @@ from pathlib import Path
 from typing import Any, Dict, Set
 
 import numpy as np
+from aiortc import RTCSessionDescription
 from fastapi import FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
 
 from config import (
+    AUDIO_TRANSPORT_MODE,
     BARGE_IN_ENABLED,
     FRAME_SIZE,
     LOG_PREFIX,
@@ -26,6 +29,8 @@ from config import (
     TTS_SPEED,
     TTS_VOICE,
     VIBEVOICE_VOICE,
+    WEBRTC_ICE_SERVERS,
+    WEBRTC_OUTPUT_SAMPLE_RATE,
 )
 from llm import (
     generate_llm_response,
@@ -38,6 +43,7 @@ from llm import (
 from transcription import transcribe_audio
 from vad import UtteranceDetector
 from tts import synthesize_speech, warm_tts, is_tts_enabled
+from webrtc import WebRTCManager
 
 logger = logging.getLogger("voice_server")
 if not logger.handlers:
@@ -108,6 +114,8 @@ session_processing_tasks: Dict[str, Dict[asyncio.Task, int]] = {}
 session_generation_counters: Dict[str, int] = {}
 session_active_generations: Dict[str, int] = {}
 session_tts_enabled: Dict[str, bool] = {}
+session_sockets: Dict[str, WebSocket] = {}
+session_audio_routes: Dict[str, str] = {}
 
 
 def _build_server_state_payload(session_id: str) -> dict[str, Any]:
@@ -140,6 +148,13 @@ def _build_server_state_payload(session_id: str) -> dict[str, Any]:
         "audio": {
             "sample_rate": SAMPLE_RATE,
             "frame_size": FRAME_SIZE,
+            "transport_mode": AUDIO_TRANSPORT_MODE,
+            "active_transport": session_audio_routes.get(session_id, "websocket"),
+            "webrtc": {
+                "available": bool(WEBRTC_ICE_SERVERS),
+                "ice_servers": WEBRTC_ICE_SERVERS,
+                "output_sample_rate": WEBRTC_OUTPUT_SAMPLE_RATE,
+            },
         },
     }
 
@@ -151,6 +166,128 @@ def _remove_session_task(session_id: str, task: asyncio.Task) -> None:
     processing = session_processing_tasks.get(session_id)
     if processing is not None:
         processing.pop(task, None)
+
+
+async def _send_audio_payload(
+    session_id: str,
+    audio_bytes: bytes,
+    sample_rate: int,
+    websocket: WebSocket,
+) -> None:
+    route = session_audio_routes.get(session_id, "websocket")
+    if route == "webrtc":
+        track = webrtc_manager.get_tts_track(session_id)
+        if track:
+            try:
+                await webrtc_manager.enqueue_tts_audio(session_id, audio_bytes, sample_rate)
+                return
+            except Exception as exc:
+                logger.warning(
+                    "%s Session %s failed to stream audio via WebRTC, falling back to WebSocket: %s",
+                    LOG_PREFIX,
+                    session_id,
+                    exc,
+                )
+        else:
+            logger.warning(
+                "%s Session %s requested WebRTC audio but no track is available; using WebSocket",
+                LOG_PREFIX,
+                session_id,
+            )
+        session_audio_routes[session_id] = "websocket"
+    await websocket.send_bytes(audio_bytes)
+
+
+async def _ingest_audio_samples(
+    session_id: str,
+    samples: np.ndarray,
+    websocket: WebSocket,
+) -> None:
+    detector = sessions.get(session_id)
+    if detector is None:
+        logger.warning("%s Session %s missing audio detector", LOG_PREFIX, session_id)
+        return
+
+    remainder = samples.shape[0] % FRAME_SIZE
+    if remainder:
+        samples = samples[:-remainder]
+    if samples.size == 0:
+        return
+
+    utterances = detector.process_samples(samples)
+
+    for utterance in utterances:
+        session_utt_counters[session_id] += 1
+        utt_id = session_utt_counters[session_id]
+
+        num_samples = int(utterance.shape[0])
+        duration_sec = num_samples / float(SAMPLE_RATE)
+
+        logger.info(
+            "%s Session %s detected utterance %d (%d samples, %.2fs)",
+            LOG_PREFIX,
+            session_id,
+            utt_id,
+            num_samples,
+            duration_sec,
+        )
+
+        if BARGE_IN_ENABLED:
+            generation_id = _register_generation(session_id)
+            await _handle_barge_in(
+                websocket,
+                session_id,
+                reason="new_utterance",
+                new_utterance_id=utt_id,
+            )
+        else:
+            generation_id = session_active_generations.get(session_id, 0)
+
+        await websocket.send_json({
+            "type": "utterance",
+            "session_id": session_id,
+            "utterance_id": utt_id,
+            "sample_rate": SAMPLE_RATE,
+            "num_samples": num_samples,
+            "duration_seconds": duration_sec,
+        })
+
+        task = asyncio.create_task(
+            _process_utterance(
+                websocket,
+                session_id,
+                utt_id,
+                utterance.copy(),
+                generation_id,
+            )
+        )
+
+        session_tasks[session_id].add(task)
+        session_processing_tasks[session_id][task] = utt_id
+        task.add_done_callback(
+            lambda t, sid=session_id: _remove_session_task(sid, t)
+        )
+
+
+async def _handle_webrtc_audio_frame(session_id: str, samples: np.ndarray) -> None:
+    websocket = session_sockets.get(session_id)
+    if websocket is None:
+        logger.warning(
+            "%s Dropping WebRTC audio for session %s without control channel",
+            LOG_PREFIX,
+            session_id,
+        )
+        return
+    await _ingest_audio_samples(session_id, samples, websocket)
+
+
+webrtc_manager = WebRTCManager(
+    target_sample_rate=SAMPLE_RATE,
+    output_sample_rate=WEBRTC_OUTPUT_SAMPLE_RATE,
+    ice_servers=WEBRTC_ICE_SERVERS,
+    audio_handler=_handle_webrtc_audio_frame,
+    logger=logger,
+)
 
 
 def _split_tts_fragments(text: str) -> list[str]:
@@ -291,7 +428,7 @@ async def _deliver_assistant_response(
                 return
 
             if audio_bytes:
-                await websocket.send_bytes(audio_bytes)
+                await _send_audio_payload(session_id, audio_bytes, tts_sample_rate, websocket)
                 logger.info(
                     "%s Session %s streamed TTS audio chunk %d/%d for utterance %d (sr=%d, bytes=%d)",
                     LOG_PREFIX,
@@ -322,6 +459,26 @@ async def health() -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
+class WebRTCOffer(BaseModel):
+    session_id: str
+    sdp: str
+    type: str
+
+
+@app.post("/webrtc/offer")
+async def webrtc_offer(payload: WebRTCOffer) -> dict[str, str]:
+    if payload.session_id not in session_sockets:
+        raise HTTPException(status_code=400, detail="Session must be connected over WebSocket before negotiating WebRTC")
+    if not WEBRTC_ICE_SERVERS:
+        raise HTTPException(status_code=400, detail="WebRTC support is disabled on this server")
+
+    offer = RTCSessionDescription(sdp=payload.sdp, type=payload.type)
+    answer = await webrtc_manager.start_session(payload.session_id, offer)
+    session_audio_routes[payload.session_id] = "webrtc"
+    logger.info("%s Session %s negotiated WebRTC audio transport", LOG_PREFIX, payload.session_id)
+    return {"session_id": payload.session_id, "sdp": answer.sdp, "type": answer.type}
+
+
 @app.websocket("/ws/audio")
 async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
     await websocket.accept()
@@ -339,6 +496,8 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
     session_generation_counters.setdefault(session_id, 0)
     session_active_generations.setdefault(session_id, 0)
     session_tts_enabled[session_id] = bool(TTS_ENABLED and is_tts_enabled())
+    session_sockets[session_id] = websocket
+    session_audio_routes[session_id] = "websocket"
 
     await websocket.send_json({"type": "session", "session_id": session_id})
     await websocket.send_json({
@@ -496,66 +655,7 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
                 session_id,
                 samples.shape[0],
             )
-
-            remainder = samples.shape[0] % FRAME_SIZE
-            if remainder:
-                samples = samples[:-remainder]
-            if samples.size == 0:
-                continue
-
-            utterances = detector.process_samples(samples)
-
-            for utterance in utterances:
-                session_utt_counters[session_id] += 1
-                utt_id = session_utt_counters[session_id]
-
-                num_samples = int(utterance.shape[0])
-                duration_sec = num_samples / float(SAMPLE_RATE)
-
-                logger.info(
-                    "%s Session %s detected utterance %d (%d samples, %.2fs)",
-                    LOG_PREFIX,
-                    session_id,
-                    utt_id,
-                    num_samples,
-                    duration_sec,
-                )
-
-                if BARGE_IN_ENABLED:
-                    generation_id = _register_generation(session_id)
-                    await _handle_barge_in(
-                        websocket,
-                        session_id,
-                        reason="new_utterance",
-                        new_utterance_id=utt_id,
-                    )
-                else:
-                    generation_id = session_active_generations.get(session_id, 0)
-
-                await websocket.send_json({
-                    "type": "utterance",
-                    "session_id": session_id,
-                    "utterance_id": utt_id,
-                    "sample_rate": SAMPLE_RATE,
-                    "num_samples": num_samples,
-                    "duration_seconds": duration_sec,
-                })
-
-                task = asyncio.create_task(
-                    _process_utterance(
-                        websocket,
-                        session_id,
-                        utt_id,
-                        utterance.copy(),
-                        generation_id,
-                    )
-                )
-
-                session_tasks[session_id].add(task)
-                session_processing_tasks[session_id][task] = utt_id
-                task.add_done_callback(
-                    lambda t, sid=session_id: _remove_session_task(sid, t)
-                )
+            await _ingest_audio_samples(session_id, samples, websocket)
 
     except WebSocketDisconnect:
         logger.info("%s Session %s disconnected (client closed)", LOG_PREFIX, session_id)
@@ -572,6 +672,9 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
         session_generation_counters.pop(session_id, None)
         session_active_generations.pop(session_id, None)
         session_tts_enabled.pop(session_id, None)
+        session_sockets.pop(session_id, None)
+        session_audio_routes.pop(session_id, None)
+        await webrtc_manager.close_session(session_id)
 
 async def _notify_llm_ready(websocket: WebSocket, session_id: str) -> None:
     try:

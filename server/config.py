@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import os
 
+def _normalize_audio_transport(value: str) -> str:
+    lowered = value.strip().lower()
+    return lowered if lowered in {"websocket", "webrtc", "dual"} else "websocket"
+
 # Audio processing
 SAMPLE_RATE = 16000
 FRAME_SIZE = 512
@@ -40,6 +44,13 @@ LOG_PREFIX = os.getenv("LOG_PREFIX", "[voice-server]")
 BARGE_IN_ENABLED = os.getenv("BARGE_IN_ENABLED", "true").lower() not in {"0", "false", "no"}
 TTS_ENABLED = os.getenv("TTS_ENABLED", "true").lower() not in {"0", "false", "no"}
 TTS_BACKEND = os.getenv("TTS_BACKEND", "piper").strip().lower()
+AUDIO_TRANSPORT_MODE = _normalize_audio_transport(os.getenv("AUDIO_TRANSPORT_MODE", "websocket"))
+WEBRTC_ICE_SERVERS = [
+    server.strip()
+    for server in os.getenv("WEBRTC_ICE_SERVERS", "stun:stun.l.google.com:19302").split(",")
+    if server.strip()
+]
+WEBRTC_OUTPUT_SAMPLE_RATE = int(os.getenv("WEBRTC_OUTPUT_SAMPLE_RATE", "48000"))
 
 # Kokoro defaults
 TTS_VOICE = os.getenv("TTS_VOICE", "af_bella")

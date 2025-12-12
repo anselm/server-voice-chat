@@ -138,6 +138,13 @@ export TTS_BACKEND=piper
 export TTS_VOICE=af_bella
 export TTS_LANG=en-us
 
+# Audio transport (websocket | webrtc | dual)
+export AUDIO_TRANSPORT_MODE=websocket
+# Comma-separated ICE server URLs (empty disables WebRTC)
+export WEBRTC_ICE_SERVERS="stun:stun.l.google.com:19302"
+# Sample rate for TTS audio sent over WebRTC (typically 48000)
+export WEBRTC_OUTPUT_SAMPLE_RATE=48000
+
 # VibeVoice controls (when TTS_BACKEND=vibevoice)
 export VIBEVOICE_MODEL_ID="microsoft/VibeVoice-Realtime-0.5B"
 export VIBEVOICE_VOICE=Emma
@@ -174,6 +181,16 @@ Kokoro remains the default backend. To experiment with the VibeVoice streaming m
 `scripts/fetch_vibevoice_streaming_voices.py` downloads the latest streaming presets (`en-Emma_woman.pt`, etc.) and saves them with friendly filenames (e.g., `Emma.pt`) under `.cache/vibevoice/voices` (git-ignored). Provide a different `--dest` or set `VIBEVOICE_VOICE_PRESET_DIR` if you store them elsewhere.
 
 Audio/VAD parameters such as `FRAME_SIZE`, `VAD_PROB_THRESHOLD`, `MIN_UTT_FRAMES`, and `SILENCE_FRAMES_END` are also declared in `config.py` for easy tuning.
+
+### Optional WebRTC audio path
+
+The server now exposes a WebRTC transport for microphone input/output alongside the existing WebSocket PCM stream. By default, sessions continue to stream raw PCM16 audio over `/ws/audio`, but clients can enable WebRTC to gain browser-native echo cancellation and Opus compression:
+
+1. Establish the standard WebSocket connection (`/ws/audio`) to receive a `session_id` and control messages. The server advertises the configured transport mode plus ICE server list in the initial `server_state` payload.
+2. Create a WebRTC peer connection in the browser, attach the microphone track, and send the SDP offer to `POST /webrtc/offer` with `{ "session_id": "...", "sdp": "...", "type": "offer" }`.
+3. Apply the returned SDP answer to finalize the peer connection. From that point, microphone audio is routed over WebRTC, while JSON events continue flowing over the WebSocket.
+
+Spoken responses stream back over the same transport in use: WebSocket clients continue receiving binary WAV chunks, while WebRTC sessions get audio frames through a dedicated outbound track (resampled to `WEBRTC_OUTPUT_SAMPLE_RATE`). If the WebRTC track fails, the server automatically falls back to WebSocket delivery for that session.
 
 ### Installing Piper voices
 
