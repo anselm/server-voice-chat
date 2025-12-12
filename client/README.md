@@ -88,6 +88,7 @@ npm run preview
 - **WebSocket Protocol**: Binary for audio, JSON for messages
 - **Session Management**: UUID-based session ID sent in WebSocket URL
 - **Auto-reconnect**: Exponential backoff up to 5 attempts
+- **Silence Suppression**: RMS-based energy check skips near-silent microphone chunks (while sending brief keepalives every ~1.2s) to avoid wasting bandwidth on quiet periods
 
 ## Browser Compatibility
 

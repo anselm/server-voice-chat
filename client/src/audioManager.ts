@@ -2,6 +2,9 @@
  * AudioManager: Handles microphone input, streaming, and audio playback
  */
 
+const SILENCE_RMS_THRESHOLD = 0.003;
+const SILENCE_KEEPALIVE_MS = 1200;
+
 export type AudioManagerCallbacks = {
   onAudioData: (data: ArrayBuffer) => void;
   onError: (error: Error) => void;
@@ -12,6 +15,7 @@ export class AudioManager {
   private audioContext: AudioContext | null = null;
   private workletNode: AudioWorkletNode | null = null;
   private callbacks: AudioManagerCallbacks;
+  private lastAudioPacketTime = 0;
   
   // Playback queue
   private audioQueue: Blob[] = [];
@@ -48,6 +52,19 @@ export class AudioManager {
       
       processor.onaudioprocess = (e) => {
         const inputData = e.inputBuffer.getChannelData(0);
+        let sumSquares = 0;
+        for (let i = 0; i < inputData.length; i++) {
+          const sample = inputData[i];
+          sumSquares += sample * sample;
+        }
+        const rms = Math.sqrt(sumSquares / inputData.length);
+        const now = performance.now();
+        const isSilent = rms < SILENCE_RMS_THRESHOLD;
+        if (isSilent && this.lastAudioPacketTime !== 0 && now - this.lastAudioPacketTime < SILENCE_KEEPALIVE_MS) {
+          return;
+        }
+        this.lastAudioPacketTime = now;
+
         // Convert Float32 to Int16
         const int16Data = new Int16Array(inputData.length);
         for (let i = 0; i < inputData.length; i++) {
@@ -86,6 +103,8 @@ export class AudioManager {
       this.mediaStream.getTracks().forEach(track => track.stop());
       this.mediaStream = null;
     }
+
+    this.lastAudioPacketTime = 0;
   }
 
   /**
