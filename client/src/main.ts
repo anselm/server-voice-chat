@@ -27,6 +27,7 @@ class VoiceConversationApp {
   private activeAudioTransport: 'websocket' | 'webrtc' = 'websocket';
   private latestAudioConfig?: ServerStateMessage['audio'];
   private pendingMediaStream: MediaStream | null = null;
+  private suppressAutoResume = false;
 
   constructor() {
     // Generate unique session ID
@@ -60,9 +61,12 @@ class VoiceConversationApp {
         }
       } else {
         this.uiState.setState('idle');
-        // Resume recording if in voice mode
+        if (this.suppressAutoResume) {
+          this.suppressAutoResume = false;
+          return;
+        }
         if (this.uiState.getInputMode() === 'voice' && !this.isRecording) {
-          this.startRecording();
+          void this.startRecording();
         }
       }
     });
@@ -71,12 +75,14 @@ class VoiceConversationApp {
     this.serverUrl = import.meta.env.VITE_SERVER_URL || 'ws://localhost:8080';
     const serverUrl = this.serverUrl;
 
-    this.webrtcClient = new WebRTCClient(serverUrl, {
-      onRemoteStream: (stream) => this.audioManager.setRemoteStream(stream),
-      onStatus: (status, info) => this.handleWebRTCStatus(status, info),
-      onError: (error) => this.handleWebRTCError(error),
-    });
-    
+    if (this.audioTransportPreference !== 'websocket') {
+      this.webrtcClient = new WebRTCClient(serverUrl, {
+        onRemoteStream: (stream) => this.audioManager.setRemoteStream(stream),
+        onStatus: (status, info) => this.handleWebRTCStatus(status, info),
+        onError: (error) => this.handleWebRTCError(error),
+      });
+    }
+
     // Initialize WebSocket client
     this.wsClient = new WebSocketClient(serverUrl, this.sessionId, {
       onSessionCreated: (sessionId) => this.handleSessionCreated(sessionId),
@@ -190,14 +196,14 @@ class VoiceConversationApp {
 
     // Don't start if already playing
     if (this.audioManager.isPlayingAudio()) {
-      this.audioManager.cancelPlayback();
+      this.cancelPlaybackWithoutAutoResume();
     }
 
     const startGeneration = ++this.recordingGeneration;
     this.isStartingRecording = true;
 
     try {
-      this.audioManager.cancelPlayback();
+      this.cancelPlaybackWithoutAutoResume();
       await this.audioManager.startRecording();
       if (startGeneration !== this.recordingGeneration) {
         return;
@@ -249,7 +255,7 @@ class VoiceConversationApp {
     const text = this.uiState.getInputValue().trim();
     if (!text) return;
 
-    this.audioManager.cancelPlayback();
+      this.cancelPlaybackWithoutAutoResume();
     // Add user message to UI
     this.uiState.addMessage('user', text);
     
@@ -277,7 +283,7 @@ class VoiceConversationApp {
    * Handle utterance detected
    */
   private handleUtterance(data: any): void {
-    this.audioManager.cancelPlayback();
+    this.cancelPlaybackWithoutAutoResume();
     const message = `Utterance detected: ${data.duration_seconds.toFixed(2)}s`;
     this.uiState.addMessage('system', message);
     this.uiState.setState('processing');
@@ -483,7 +489,7 @@ class VoiceConversationApp {
    * Handle barge-in notifications from server
    */
   private handleBargeIn(data: any): void {
-    this.audioManager.cancelPlayback();
+    this.cancelPlaybackWithoutAutoResume();
     const message = data.reason === 'text'
       ? 'Interrupting to handle new text input.'
       : 'Interrupting previous response for new speech.';
@@ -567,7 +573,7 @@ class VoiceConversationApp {
   }
 
   private stopInteraction(): void {
-    this.audioManager.cancelPlayback();
+    this.cancelPlaybackWithoutAutoResume();
     this.switchToTextMode();
     if (this.wsClient.isConnected()) {
       this.wsClient.sendStop();
@@ -576,8 +582,12 @@ class VoiceConversationApp {
     this.uiState.setStatusMessage('Stopped.');
     this.uiState.setState('idle');
   }
-}
 
+  private cancelPlaybackWithoutAutoResume(): void {
+    this.suppressAutoResume = true;
+    this.audioManager.cancelPlayback();
+  }
+}
 // Initialize app when DOM is ready
 document.addEventListener('DOMContentLoaded', () => {
   new VoiceConversationApp();

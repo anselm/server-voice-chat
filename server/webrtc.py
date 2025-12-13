@@ -101,13 +101,25 @@ class WebRTCManager:
         try:
             while True:
                 frame = await track.recv()
-                pcm = frame.to_ndarray(format="s16")
-                # pcm shape: (channels, samples)
-                if pcm.ndim == 2:
-                    mono = pcm.mean(axis=0)
+                pcm = frame.to_ndarray()
+                if np.issubdtype(pcm.dtype, np.floating):
+                    pcm = np.clip(pcm, -1.0, 1.0)
+                    pcm = (pcm * np.iinfo(np.int16).max).astype(np.int16)
+                else:
+                    pcm = pcm.astype(np.int16, copy=False)
+
+                channels = getattr(frame, "channels", 1) or 1
+                if channels > 1:
+                    if frame.format.is_planar:
+                        pcm = pcm.reshape(channels, -1)
+                        mono = pcm.mean(axis=0)
+                    else:
+                        pcm = pcm.reshape(-1, channels)
+                        mono = pcm.mean(axis=1)
                 else:
                     mono = pcm
-                mono = mono.astype(np.int16)
+
+                mono = mono.astype(np.int16, copy=False)
                 resampled = _resample_pcm16(mono, frame.sample_rate, self._target_sample_rate)
                 await self._audio_handler(session_id, resampled)
         except asyncio.CancelledError:

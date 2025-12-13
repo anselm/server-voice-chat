@@ -2,6 +2,90 @@
  * AudioManager: Handles microphone input, streaming, and audio playback
  */
 
+const TARGET_SAMPLE_RATE = 16000;
+
+const PCM_RECORDER_WORKLET_SOURCE = `
+class PCMRecorderWorklet extends AudioWorkletProcessor {
+  constructor(options) {
+    super();
+    const opts = options?.processorOptions ?? {};
+    this._threshold = typeof opts.silenceThreshold === 'number' ? opts.silenceThreshold : 0.003;
+    this._keepAliveMs = typeof opts.keepAliveMs === 'number' ? opts.keepAliveMs : 1200;
+    this._targetRate = typeof opts.targetSampleRate === 'number' ? opts.targetSampleRate : sampleRate;
+    this._lastEmitMs = 0;
+  }
+
+  _downsample(channel) {
+    const srcRate = sampleRate;
+    const dstRate = this._targetRate || srcRate;
+    if (dstRate >= srcRate) {
+      return channel;
+    }
+    const ratio = srcRate / dstRate;
+    const newLength = Math.max(1, Math.floor(channel.length / ratio));
+    const result = new Float32Array(newLength);
+    for (let i = 0; i < newLength; i++) {
+      const start = Math.floor(i * ratio);
+      const end = Math.min(channel.length, Math.floor((i + 1) * ratio));
+      let sum = 0;
+      let count = 0;
+      for (let j = start; j < end; j++) {
+        sum += channel[j];
+        count++;
+      }
+      if (count === 0) {
+        result[i] = channel[Math.min(channel.length - 1, start)];
+      } else {
+        result[i] = sum / count;
+      }
+    }
+    return result;
+  }
+
+  process(inputs) {
+    const input = inputs[0];
+    if (!input || input.length === 0) {
+      return true;
+    }
+
+    const channel = input[0];
+    if (!channel || channel.length === 0) {
+      return true;
+    }
+
+    let sumSquares = 0;
+    for (let i = 0; i < channel.length; i++) {
+      const sample = channel[i];
+      sumSquares += sample * sample;
+    }
+    const rms = Math.sqrt(sumSquares / channel.length);
+    const nowMs = (currentFrame / sampleRate) * 1000;
+    if (rms < this._threshold) {
+      if (this._lastEmitMs !== 0 && nowMs - this._lastEmitMs < this._keepAliveMs) {
+        return true;
+      }
+    }
+
+    this._lastEmitMs = nowMs;
+
+    const downsampled = this._downsample(channel);
+    const buffer = new ArrayBuffer(downsampled.length * 2);
+    const view = new Int16Array(buffer);
+    for (let i = 0; i < downsampled.length; i++) {
+      const s = Math.max(-1, Math.min(1, downsampled[i]));
+      view[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+    }
+
+    this.port.postMessage(buffer, [buffer]);
+    return true;
+  }
+}
+
+registerProcessor('pcm-recorder', PCMRecorderWorklet);
+`;
+
+let recorderWorkletModuleUrl: string | null = null;
+
 const SILENCE_RMS_THRESHOLD = 0.003;
 const SILENCE_KEEPALIVE_MS = 1200;
 
@@ -15,8 +99,9 @@ export class AudioManager {
   private mediaStream: MediaStream | null = null;
   private audioContext: AudioContext | null = null;
   private workletNode: AudioWorkletNode | null = null;
+  private recorderSource: MediaStreamAudioSourceNode | null = null;
+  private recorderSink: GainNode | null = null;
   private callbacks: AudioManagerCallbacks;
-  private lastAudioPacketTime = 0;
   
   // Playback queue
   private audioQueue: Blob[] = [];
@@ -49,42 +134,26 @@ export class AudioManager {
 
       this.audioContext = new AudioContext({ sampleRate: 16000 });
       const source = this.audioContext.createMediaStreamSource(this.mediaStream);
-      
-      // Use ScriptProcessorNode for simplicity (deprecated but widely supported)
-      // For production, consider AudioWorklet
-      const bufferSize = 4096;
-      const processor = this.audioContext.createScriptProcessor(bufferSize, 1, 1);
-      
-      processor.onaudioprocess = (e) => {
-        const inputData = e.inputBuffer.getChannelData(0);
-        let sumSquares = 0;
-        for (let i = 0; i < inputData.length; i++) {
-          const sample = inputData[i];
-          sumSquares += sample * sample;
-        }
-        const rms = Math.sqrt(sumSquares / inputData.length);
-        const now = performance.now();
-        const isSilent = rms < SILENCE_RMS_THRESHOLD;
-        if (isSilent && this.lastAudioPacketTime !== 0 && now - this.lastAudioPacketTime < SILENCE_KEEPALIVE_MS) {
-          return;
-        }
-        this.lastAudioPacketTime = now;
+      const recorderNode = await this.createRecorderNode(this.audioContext);
 
-        // Convert Float32 to Int16
-        const int16Data = new Int16Array(inputData.length);
-        for (let i = 0; i < inputData.length; i++) {
-          const s = Math.max(-1, Math.min(1, inputData[i]));
-          int16Data[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
-        }
-        this.callbacks.onAudioData(int16Data.buffer);
+      recorderNode.port.onmessage = (event) => {
+        const buffer = event.data as ArrayBuffer;
+        this.callbacks.onAudioData(buffer);
       };
 
-      source.connect(processor);
-      processor.connect(this.audioContext.destination);
-      
-      this.workletNode = processor as any; // Store for cleanup
+      const silentSink = this.audioContext.createGain();
+      silentSink.gain.value = 0;
+
+      source.connect(recorderNode);
+      recorderNode.connect(silentSink);
+      silentSink.connect(this.audioContext.destination);
+
+      this.recorderSource = source;
+      this.workletNode = recorderNode;
+      this.recorderSink = silentSink;
       
     } catch (error) {
+      this.stopRecording();
       this.callbacks.onError(error as Error);
       throw error;
     }
@@ -95,8 +164,19 @@ export class AudioManager {
    */
   stopRecording(): void {
     if (this.workletNode) {
+      this.workletNode.port.onmessage = null;
       this.workletNode.disconnect();
       this.workletNode = null;
+    }
+
+    if (this.recorderSource) {
+      this.recorderSource.disconnect();
+      this.recorderSource = null;
+    }
+
+    if (this.recorderSink) {
+      this.recorderSink.disconnect();
+      this.recorderSink = null;
     }
     
     if (this.audioContext) {
@@ -109,7 +189,6 @@ export class AudioManager {
       this.mediaStream = null;
     }
 
-    this.lastAudioPacketTime = 0;
     this.callbacks.onStreamAvailable?.(null);
   }
 
@@ -299,4 +378,32 @@ export class AudioManager {
       this.remoteAudioElement = null;
     }
   }
+
+  private async createRecorderNode(context: AudioContext): Promise<AudioWorkletNode> {
+    await ensureRecorderWorklet(context);
+
+    return new AudioWorkletNode(context, 'pcm-recorder', {
+      numberOfInputs: 1,
+      numberOfOutputs: 1,
+      outputChannelCount: [1],
+      processorOptions: {
+        silenceThreshold: SILENCE_RMS_THRESHOLD,
+        keepAliveMs: SILENCE_KEEPALIVE_MS,
+          targetSampleRate: TARGET_SAMPLE_RATE,
+      },
+    });
+  }
+}
+
+async function ensureRecorderWorklet(context: AudioContext): Promise<void> {
+  if (!context.audioWorklet) {
+    throw new Error('AudioWorklet is not supported in this browser.');
+  }
+
+  if (!recorderWorkletModuleUrl) {
+    const blob = new Blob([PCM_RECORDER_WORKLET_SOURCE], { type: 'text/javascript' });
+    recorderWorkletModuleUrl = URL.createObjectURL(blob);
+  }
+
+  await context.audioWorklet.addModule(recorderWorkletModuleUrl);
 }

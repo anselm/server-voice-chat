@@ -116,6 +116,9 @@ session_active_generations: Dict[str, int] = {}
 session_tts_enabled: Dict[str, bool] = {}
 session_sockets: Dict[str, WebSocket] = {}
 session_audio_routes: Dict[str, str] = {}
+session_audio_buffers: Dict[str, np.ndarray] = {}
+session_webrtc_sample_totals: Dict[str, int] = {}
+session_webrtc_last_logged_samples: Dict[str, int] = {}
 
 
 def _build_server_state_payload(session_id: str) -> dict[str, Any]:
@@ -208,11 +211,20 @@ async def _ingest_audio_samples(
         logger.warning("%s Session %s missing audio detector", LOG_PREFIX, session_id)
         return
 
+    buffer = session_audio_buffers.setdefault(session_id, np.empty(0, dtype=np.int16))
+    if buffer.size:
+        samples = np.concatenate((buffer, samples))
+
+    if samples.size < FRAME_SIZE:
+        session_audio_buffers[session_id] = samples.copy()
+        return
+
     remainder = samples.shape[0] % FRAME_SIZE
     if remainder:
+        session_audio_buffers[session_id] = samples[-remainder:].copy()
         samples = samples[:-remainder]
-    if samples.size == 0:
-        return
+    else:
+        session_audio_buffers[session_id] = np.empty(0, dtype=np.int16)
 
     utterances = detector.process_samples(samples)
 
@@ -278,6 +290,28 @@ async def _handle_webrtc_audio_frame(session_id: str, samples: np.ndarray) -> No
             session_id,
         )
         return
+
+    total_samples = session_webrtc_sample_totals.get(session_id, 0) + samples.shape[0]
+    session_webrtc_sample_totals[session_id] = total_samples
+    last_logged = session_webrtc_last_logged_samples.get(session_id)
+    if last_logged is None:
+        logger.info(
+            "%s Session %s received first WebRTC audio chunk (%d samples)",
+            LOG_PREFIX,
+            session_id,
+            samples.shape[0],
+        )
+        session_webrtc_last_logged_samples[session_id] = total_samples
+    elif total_samples - last_logged >= SAMPLE_RATE:
+        duration_sec = total_samples / float(SAMPLE_RATE)
+        logger.info(
+            "%s Session %s ingested %.2fs of WebRTC audio so far",
+            LOG_PREFIX,
+            session_id,
+            duration_sec,
+        )
+        session_webrtc_last_logged_samples[session_id] = total_samples
+
     await _ingest_audio_samples(session_id, samples, websocket)
 
 
@@ -498,6 +532,7 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
     session_tts_enabled[session_id] = bool(TTS_ENABLED and is_tts_enabled())
     session_sockets[session_id] = websocket
     session_audio_routes[session_id] = "websocket"
+    session_audio_buffers.setdefault(session_id, np.empty(0, dtype=np.int16))
 
     await websocket.send_json({"type": "session", "session_id": session_id})
     await websocket.send_json({
@@ -674,6 +709,9 @@ async def audio_ws(websocket: WebSocket, session_id: str = Query(None)) -> None:
         session_tts_enabled.pop(session_id, None)
         session_sockets.pop(session_id, None)
         session_audio_routes.pop(session_id, None)
+        session_audio_buffers.pop(session_id, None)
+        session_webrtc_sample_totals.pop(session_id, None)
+        session_webrtc_last_logged_samples.pop(session_id, None)
         await webrtc_manager.close_session(session_id)
 
 async def _notify_llm_ready(websocket: WebSocket, session_id: str) -> None:
