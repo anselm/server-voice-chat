@@ -1,6 +1,6 @@
 # Streaming Audio Voice Conversation
 
-A WebSocket-based client-server application for real-time voice conversations with Silero VAD, Whisper transcription, and GPU/CPU adaptive LLM responses.
+A WebSocket-based client-server application for real-time voice conversations with Silero VAD, Whisper transcription, and GPU/CPU adaptive LLM responses. Here is a demo of it in action: https://www.youtube.com/shorts/7R9eB4NWgxA
 
 ## Project Structure
 
